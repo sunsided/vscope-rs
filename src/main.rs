@@ -14,11 +14,27 @@ use winit::window::{Window, WindowId};
 
 use camera::Camera;
 
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct LightUniform {
+    position: [f32; 3],
+    range: f32,
+    diffuse: [f32; 4],
+    ambient: [f32; 4],
+}
+
 const BUILD: u32 = 1;
 
 const SHADER: &str = r#"
 struct Camera { view_proj: mat4x4<f32> }
+struct Light {
+    position: vec3<f32>,
+    range:    f32,
+    diffuse:  vec4<f32>,
+    ambient:  vec4<f32>,
+}
 @group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var<uniform> light:  Light;
 
 struct VertIn {
     @location(0) position: vec3<f32>,
@@ -27,19 +43,28 @@ struct VertIn {
     @location(3) uv:       vec2<f32>,
 }
 struct VertOut {
-    @builtin(position) clip_pos: vec4<f32>,
-    @location(0)       color:    vec4<f32>,
+    @builtin(position) clip_pos:   vec4<f32>,
+    @location(0)       color:      vec4<f32>,
+    @location(1)       world_pos:  vec3<f32>,
+    @location(2)       normal:     vec3<f32>,
 }
 
 @vertex fn vs_main(in: VertIn) -> VertOut {
     var out: VertOut;
-    out.clip_pos = camera.view_proj * vec4(in.position, 1.0);
-    out.color    = in.color;
+    out.clip_pos  = camera.view_proj * vec4(in.position, 1.0);
+    out.color     = in.color;
+    out.world_pos = in.position;
+    out.normal    = in.normal;
     return out;
 }
 
 @fragment fn fs_main(in: VertOut) -> @location(0) vec4<f32> {
-    return in.color;
+    let to_light = light.position - in.world_pos;
+    let dist     = length(to_light);
+    let atten    = 1.0 - clamp(dist / light.range, 0.0, 1.0);
+    let ndotl    = max(dot(normalize(in.normal), normalize(to_light)), 0.0);
+    let lit      = light.ambient + light.diffuse * (ndotl * atten);
+    return vec4(in.color.rgb * lit.rgb, in.color.a);
 }
 "#;
 
@@ -108,6 +133,7 @@ struct State {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
     camera_buffer: wgpu::Buffer,
+    light_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     camera: Camera,
     last_update: Instant,
@@ -172,27 +198,46 @@ impl State {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
+        let light_uniform = LightUniform {
+            position: camera.position.to_array(),
+            range: 10.0,
+            diffuse: [1.0, 1.0, 1.0, 1.0],
+            ambient: [0.125, 0.125, 0.125, 1.0],
+        };
+        let light_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("light"),
+            contents: bytemuck::bytes_of(&light_uniform),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let uniform_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let camera_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("camera bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
+            label: Some("scene bgl"),
+            entries: &[uniform_entry(0), uniform_entry(1)],
         });
 
         let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("camera bg"),
+            label: Some("scene bg"),
             layout: &camera_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: light_buffer.as_entire_binding(),
+                },
+            ],
         });
 
         // Scene vertex buffer
@@ -262,6 +307,7 @@ impl State {
             pipeline,
             vertex_buffer,
             camera_buffer,
+            light_buffer,
             camera_bind_group,
             camera,
             last_update: Instant::now(),
@@ -292,6 +338,15 @@ impl State {
         let cam_uniform = self.camera.build_uniform(aspect);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&cam_uniform));
+
+        let light_uniform = LightUniform {
+            position: self.camera.position.to_array(),
+            range: 10.0,
+            diffuse: [1.0, 1.0, 1.0, 1.0],
+            ambient: [0.125, 0.125, 0.125, 1.0],
+        };
+        self.queue
+            .write_buffer(&self.light_buffer, 0, bytemuck::bytes_of(&light_uniform));
 
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
@@ -410,6 +465,12 @@ fn update_camera(cam: &mut Camera, keys: &HashSet<KeyCode>, dt: f32) {
     }
     if keys.contains(&KeyCode::KeyD) {
         cam.position += right * SPEED * dt;
+    }
+    if keys.contains(&KeyCode::Space) {
+        cam.position += glam::Vec3::Y * SPEED * dt;
+    }
+    if keys.contains(&KeyCode::ShiftLeft) {
+        cam.position -= glam::Vec3::Y * SPEED * dt;
     }
     if keys.contains(&KeyCode::ArrowLeft) {
         cam.yaw += ROT * dt;

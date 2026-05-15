@@ -109,8 +109,8 @@ fn push_tri(
     uv_fn: fn(Vec3) -> [f32; 2],
     color: [f32; 4],
 ) {
-    let n = (left - top)
-        .cross(right - top)
+    let n = (right - top)
+        .cross(left - top)
         .normalize_or_zero()
         .to_array();
     out.push(Vertex {
