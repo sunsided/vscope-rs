@@ -42,11 +42,15 @@ struct VertIn {
     @location(2) color:    vec4<f32>,
     @location(3) uv:       vec2<f32>,
 }
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
+
 struct VertOut {
     @builtin(position) clip_pos:   vec4<f32>,
     @location(0)       color:      vec4<f32>,
     @location(1)       world_pos:  vec3<f32>,
     @location(2)       normal:     vec3<f32>,
+    @location(3)       uv:         vec2<f32>,
 }
 
 @vertex fn vs_main(in: VertIn) -> VertOut {
@@ -55,6 +59,7 @@ struct VertOut {
     out.color     = in.color;
     out.world_pos = in.position;
     out.normal    = in.normal;
+    out.uv        = in.uv;
     return out;
 }
 
@@ -64,7 +69,8 @@ struct VertOut {
     let atten    = 1.0 - clamp(dist / light.range, 0.0, 1.0);
     let ndotl    = max(dot(normalize(in.normal), normalize(to_light)), 0.0);
     let lit      = light.ambient + light.diffuse * (ndotl * atten);
-    return vec4(in.color.rgb * lit.rgb, in.color.a);
+    let tex_col  = textureSample(tex, smp, in.uv);
+    return vec4(tex_col.rgb * in.color.rgb * lit.rgb, tex_col.a * in.color.a);
 }
 "#;
 
@@ -135,6 +141,12 @@ struct State {
     camera_buffer: wgpu::Buffer,
     light_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
+    _floor_tex: wgpu::Texture,
+    _wall_tex: wgpu::Texture,
+    _ceil_tex: wgpu::Texture,
+    floor_bg: wgpu::BindGroup,
+    wall_bg: wgpu::BindGroup,
+    ceil_bg: wgpu::BindGroup,
     camera: Camera,
     last_update: Instant,
     last_fps_tick: Instant,
@@ -160,7 +172,7 @@ impl State {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: None,
-                required_features: wgpu::Features::empty(),
+                required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
                 required_limits: wgpu::Limits::default(),
                 ..Default::default()
             })
@@ -240,6 +252,75 @@ impl State {
             ],
         });
 
+        // Texture bind group layout + sampler
+        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tex bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("tex sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let (floor_tex, floor_view) = load_dds(
+            &device,
+            &queue,
+            "reference/Testanwendung/textures/new-floor.dds",
+        );
+        let (wall_tex, wall_view) = load_dds(
+            &device,
+            &queue,
+            "reference/Testanwendung/textures/new-wall.dds",
+        );
+        let (ceil_tex, ceil_view) = load_dds(
+            &device,
+            &queue,
+            "reference/Testanwendung/textures/new-ceiling.dds",
+        );
+
+        let make_tex_bg = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tex bg"),
+                layout: &tex_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        };
+        let floor_bg = make_tex_bg(&floor_view);
+        let wall_bg = make_tex_bg(&wall_view);
+        let ceil_bg = make_tex_bg(&ceil_view);
+
         // Scene vertex buffer
         let vertices = scene::generate_scene();
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -256,7 +337,7 @@ impl State {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline layout"),
-            bind_group_layouts: &[Some(&camera_bgl)],
+            bind_group_layouts: &[Some(&camera_bgl), Some(&tex_bgl)],
             immediate_size: 0,
         });
 
@@ -309,6 +390,12 @@ impl State {
             camera_buffer,
             light_buffer,
             camera_bind_group,
+            _floor_tex: floor_tex,
+            _wall_tex: wall_tex,
+            _ceil_tex: ceil_tex,
+            floor_bg,
+            wall_bg,
+            ceil_bg,
             camera,
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
@@ -404,9 +491,13 @@ impl State {
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
-            // Three passes matching original texture-split structure.
+            pass.set_bind_group(1, &self.floor_bg, &[]);
             pass.draw(scene::FLOOR_RANGE, 0..1);
+
+            pass.set_bind_group(1, &self.wall_bg, &[]);
             pass.draw(scene::WALL_RANGE, 0..1);
+
+            pass.set_bind_group(1, &self.ceil_bg, &[]);
             pass.draw(scene::CEILING_RANGE, 0..1);
         }
 
@@ -443,6 +534,65 @@ fn make_depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, 
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn load_dds(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    path: &str,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let data = std::fs::read(path).unwrap_or_else(|e| panic!("cannot open {path}: {e}"));
+    assert!(data.starts_with(b"DDS "), "not a DDS file: {path}");
+    // DDS header layout (all LE u32):
+    //   offset 12: height, offset 16: width
+    //   offset 128: mip-0 pixel data
+    let height = u32::from_le_bytes(data[12..16].try_into().unwrap());
+    let width = u32::from_le_bytes(data[16..20].try_into().unwrap());
+    let pixel_data = &data[128..];
+
+    // BC1 (DXT1): 4x4 blocks, 8 bytes each
+    let blocks_wide = (width + 3) / 4;
+    let blocks_high = (height + 3) / 4;
+    let bytes_per_row = blocks_wide * 8;
+    let mip0_bytes = (bytes_per_row * blocks_high) as usize;
+
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(path),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &pixel_data[..mip0_bytes],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_row),
+            rows_per_image: Some(blocks_high),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
 }
