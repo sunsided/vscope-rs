@@ -42,8 +42,10 @@ struct VertIn {
     @location(2) color:    vec4<f32>,
     @location(3) uv:       vec2<f32>,
 }
-@group(1) @binding(0) var tex: texture_2d<f32>;
-@group(1) @binding(1) var smp: sampler;
+@group(1) @binding(0) var tex:      texture_2d<f32>;
+@group(1) @binding(1) var smp:      sampler;
+@group(2) @binding(0) var ramp_tex: texture_2d<f32>;
+@group(2) @binding(1) var ramp_smp: sampler;
 
 struct VertOut {
     @builtin(position) clip_pos:   vec4<f32>,
@@ -65,12 +67,11 @@ struct VertOut {
 
 @fragment fn fs_main(in: VertOut) -> @location(0) vec4<f32> {
     let to_light = light.position - in.world_pos;
-    let dist     = length(to_light);
-    let atten    = 1.0 - clamp(dist / light.range, 0.0, 1.0);
     let ndotl    = max(dot(normalize(in.normal), normalize(to_light)), 0.0);
-    let lit      = light.ambient + light.diffuse * (ndotl * atten);
+    let toon     = textureSample(ramp_tex, ramp_smp, vec2(ndotl, 0.5)).r;
+    let lit      = light.ambient.rgb + light.diffuse.rgb * toon;
     let tex_col  = textureSample(tex, smp, in.uv);
-    return vec4(tex_col.rgb * in.color.rgb * lit.rgb, tex_col.a * in.color.a);
+    return vec4(tex_col.rgb * in.color.rgb * lit, tex_col.a * in.color.a);
 }
 "#;
 
@@ -141,6 +142,8 @@ struct State {
     camera_buffer: wgpu::Buffer,
     light_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
+    _toon_ramp: wgpu::Texture,
+    toon_bg: wgpu::BindGroup,
     _floor_tex: wgpu::Texture,
     _wall_tex: wgpu::Texture,
     _ceil_tex: wgpu::Texture,
@@ -321,6 +324,54 @@ impl State {
         let wall_bg = make_tex_bg(&wall_view);
         let ceil_bg = make_tex_bg(&ceil_view);
 
+        // Toon ramp: 256x1, 3 hard bands (dark / mid / bright)
+        let ramp_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label:   Some("ramp bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding:    0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type:    wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled:   false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding:    1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty:         wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count:      None,
+                },
+            ],
+        });
+
+        let (toon_ramp, toon_ramp_view) = make_toon_ramp(&device, &queue);
+        let ramp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label:          Some("ramp sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter:     wgpu::FilterMode::Nearest,
+            min_filter:     wgpu::FilterMode::Nearest,
+            mipmap_filter:  wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let toon_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label:   Some("ramp bg"),
+            layout:  &ramp_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding:  0,
+                    resource: wgpu::BindingResource::TextureView(&toon_ramp_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding:  1,
+                    resource: wgpu::BindingResource::Sampler(&ramp_sampler),
+                },
+            ],
+        });
+
         // Scene vertex buffer
         let vertices = scene::generate_scene();
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -337,7 +388,7 @@ impl State {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline layout"),
-            bind_group_layouts: &[Some(&camera_bgl), Some(&tex_bgl)],
+            bind_group_layouts: &[Some(&camera_bgl), Some(&tex_bgl), Some(&ramp_bgl)],
             immediate_size: 0,
         });
 
@@ -362,7 +413,7 @@ impl State {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None, // disabled until winding verified
+                cull_mode: Some(wgpu::Face::Back),
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -390,6 +441,8 @@ impl State {
             camera_buffer,
             light_buffer,
             camera_bind_group,
+            _toon_ramp: toon_ramp,
+            toon_bg,
             _floor_tex: floor_tex,
             _wall_tex: wall_tex,
             _ceil_tex: ceil_tex,
@@ -489,6 +542,7 @@ impl State {
 
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_bind_group(2, &self.toon_bg, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
             pass.set_bind_group(1, &self.floor_bg, &[]);
@@ -534,6 +588,46 @@ fn make_depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, 
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn make_toon_ramp(device: &wgpu::Device, queue: &wgpu::Queue) -> (wgpu::Texture, wgpu::TextureView) {
+    const W: u32 = 256;
+    let mut pixels = [0u8; W as usize * 4];
+    for i in 0..W as usize {
+        let t = i as f32 / 255.0;
+        let v: u8 = if t < 0.25 { 30 } else if t < 0.6 { 140 } else { 255 };
+        pixels[i * 4]     = v;
+        pixels[i * 4 + 1] = v;
+        pixels[i * 4 + 2] = v;
+        pixels[i * 4 + 3] = 255;
+    }
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label:           Some("toon ramp"),
+        size:            wgpu::Extent3d { width: W, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count:    1,
+        dimension:       wgpu::TextureDimension::D2,
+        format:          wgpu::TextureFormat::Rgba8Unorm,
+        usage:           wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats:    &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture:   &tex,
+            mip_level: 0,
+            origin:    wgpu::Origin3d::ZERO,
+            aspect:    wgpu::TextureAspect::All,
+        },
+        &pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset:         0,
+            bytes_per_row:  Some(W * 4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d { width: W, height: 1, depth_or_array_layers: 1 },
+    );
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
 }
