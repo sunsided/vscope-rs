@@ -305,6 +305,9 @@ struct State {
     comp_arrow_bg: wgpu::BindGroup,
     compass_vb: wgpu::Buffer,
     compass_pipeline: wgpu::RenderPipeline,
+    _logo_tex: wgpu::Texture,
+    logo_bg: wgpu::BindGroup,
+    logo_vb: wgpu::Buffer,
     last_update: Instant,
     last_fps_tick: Instant,
     frame_count: u32,
@@ -818,6 +821,16 @@ impl State {
             cache: None,
         });
 
+        // Engine logo: bottom-right corner, 184x65 px, alpha-blended
+        let (logo_tex, logo_view) = load_dds(&device, &queue, "reference-2/ftb/logobig.dds");
+        let logo_bg = make_tex_bg(&logo_view);
+        let logo_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("logo vb"),
+            size: (6 * std::mem::size_of::<Vertex2d>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Self {
             window,
             surface,
@@ -854,6 +867,9 @@ impl State {
             comp_arrow_bg,
             compass_vb,
             compass_pipeline,
+            _logo_tex: logo_tex,
+            logo_bg,
+            logo_vb,
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
             frame_count: 0,
@@ -1007,6 +1023,14 @@ impl State {
             pass.draw(0..6, 0..1);
             pass.set_bind_group(0, &self.comp_arrow_bg, &[]);
             pass.draw(6..12, 0..1);
+
+            // Logo: 184x65 px, bottom-right corner with 20 px margin
+            let logo = rect_quad(w - 112.0, h - 52.5, 92.0, 32.5, w, h);
+            self.queue
+                .write_buffer(&self.logo_vb, 0, bytemuck::cast_slice(&logo));
+            pass.set_bind_group(0, &self.logo_bg, &[]);
+            pass.set_vertex_buffer(0, self.logo_vb.slice(..));
+            pass.draw(0..6, 0..1);
         }
 
         self.queue.submit([encoder.finish()]);
@@ -1168,6 +1192,27 @@ fn load_dds(
 
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
+}
+
+fn rect_quad(cx: f32, cy: f32, hw: f32, hh: f32, w: f32, h: f32) -> [Vertex2d; 6] {
+    let ndc = |x: f32, y: f32| -> [f32; 2] { [(cx + x) / w * 2.0 - 1.0, 1.0 - (cy + y) / h * 2.0] };
+    let tl = Vertex2d {
+        pos: ndc(-hw, -hh),
+        uv: [0.0, 0.0],
+    };
+    let tr = Vertex2d {
+        pos: ndc(hw, -hh),
+        uv: [1.0, 0.0],
+    };
+    let br = Vertex2d {
+        pos: ndc(hw, hh),
+        uv: [1.0, 1.0],
+    };
+    let bl = Vertex2d {
+        pos: ndc(-hw, hh),
+        uv: [0.0, 1.0],
+    };
+    [tl, bl, tr, bl, br, tr]
 }
 
 fn compass_quad(cx: f32, cy: f32, half: f32, angle: f32, w: f32, h: f32) -> [Vertex2d; 6] {
