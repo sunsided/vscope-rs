@@ -24,7 +24,7 @@ struct LightUniform {
     ambient: [f32; 4],
 }
 
-const BUILD: u32 = 1;
+const BUILD: &str = env!("BUILD_NUMBER");
 
 const SHADER_COMMON: &str = r#"
 struct Camera { view_proj: mat4x4<f32> }
