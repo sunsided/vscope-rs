@@ -1,4 +1,5 @@
 mod camera;
+mod fire;
 mod scene;
 
 use std::collections::HashSet;
@@ -96,6 +97,33 @@ const SHADER: &str = const_format::concatcp!(
 }
 "#
 );
+
+const FIRE_SHADER: &str = r#"
+struct Camera { view_proj: mat4x4<f32> }
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
+
+struct VertIn {
+    @location(0) position: vec3<f32>,
+    @location(3) uv:       vec2<f32>,
+}
+struct VertOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0)       uv:       vec2<f32>,
+}
+
+@vertex fn vs_fire(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip_pos = camera.view_proj * vec4(in.position, 1.0);
+    out.uv       = in.uv;
+    return out;
+}
+
+@fragment fn fs_fire(in: VertOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, smp, in.uv);
+}
+"#;
 
 fn main() {
     env_logger::init();
@@ -218,6 +246,12 @@ struct State {
     wall_bg: wgpu::BindGroup,
     ceil_bg: wgpu::BindGroup,
     camera: Camera,
+    fire: fire::Fire,
+    fire_tex: wgpu::Texture,
+    fire_bg: wgpu::BindGroup,
+    fire_cam_bg: wgpu::BindGroup,
+    fire_vb: wgpu::Buffer,
+    fire_pipeline: wgpu::RenderPipeline,
     last_update: Instant,
     last_fps_tick: Instant,
     frame_count: u32,
@@ -502,6 +536,174 @@ impl State {
             cache: None,
         });
 
+        // Fire effect
+        let fire = fire::Fire::new();
+        let fire_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fire"),
+            size: wgpu::Extent3d {
+                width: fire::W as u32,
+                height: fire::H as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let fire_view = fire_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Fire quad: x=1.5..5.5, y=0..2.5, z=-7.9, facing +Z (toward camera)
+        let fn_ = [0.0f32, 0.0, 1.0];
+        let fc = [1.0f32, 1.0, 1.0, 1.0];
+        let fire_verts = [
+            scene::Vertex {
+                position: [1.5, 2.5, -7.9],
+                normal: fn_,
+                color: fc,
+                uv: [0.0, 0.0],
+            },
+            scene::Vertex {
+                position: [1.5, 0.0, -7.9],
+                normal: fn_,
+                color: fc,
+                uv: [0.0, 1.0],
+            },
+            scene::Vertex {
+                position: [5.5, 2.5, -7.9],
+                normal: fn_,
+                color: fc,
+                uv: [1.0, 0.0],
+            },
+            scene::Vertex {
+                position: [1.5, 0.0, -7.9],
+                normal: fn_,
+                color: fc,
+                uv: [0.0, 1.0],
+            },
+            scene::Vertex {
+                position: [5.5, 0.0, -7.9],
+                normal: fn_,
+                color: fc,
+                uv: [1.0, 1.0],
+            },
+            scene::Vertex {
+                position: [5.5, 2.5, -7.9],
+                normal: fn_,
+                color: fc,
+                uv: [1.0, 0.0],
+            },
+        ];
+        let fire_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fire vb"),
+            contents: bytemuck::cast_slice(&fire_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        // Fire pipeline: unlit, alpha blend, camera+tex only
+        let fire_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fire shader"),
+            source: wgpu::ShaderSource::Wgsl(FIRE_SHADER.into()),
+        });
+        let fire_cam_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fire cam bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let fire_tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fire tex bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let fire_cam_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fire cam bg"),
+            layout: &fire_cam_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+        let fire_bg2 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fire tex bg"),
+            layout: &fire_tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&fire_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let fire_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fire pl layout"),
+            bind_group_layouts: &[Some(&fire_cam_bgl), Some(&fire_tex_bgl)],
+            immediate_size: 0,
+        });
+        let fire_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fire pipeline"),
+            layout: Some(&fire_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &fire_shader,
+                entry_point: Some("vs_fire"),
+                compilation_options: Default::default(),
+                buffers: &[scene::Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &fire_shader,
+                entry_point: Some("fs_fire"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let fire_bg = fire_bg2;
+
         Self {
             window,
             surface,
@@ -526,6 +728,12 @@ impl State {
             wall_bg,
             ceil_bg,
             camera,
+            fire,
+            fire_tex,
+            fire_bg,
+            fire_cam_bg,
+            fire_vb,
+            fire_pipeline,
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
             frame_count: 0,
@@ -563,6 +771,27 @@ impl State {
         };
         self.queue
             .write_buffer(&self.light_buffer, 0, bytemuck::bytes_of(&light_uniform));
+
+        self.fire.update();
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.fire_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.fire.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(fire::W as u32 * 4),
+                rows_per_image: Some(fire::H as u32),
+            },
+            wgpu::Extent3d {
+                width: fire::W as u32,
+                height: fire::H as u32,
+                depth_or_array_layers: 1,
+            },
+        );
 
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
@@ -630,6 +859,12 @@ impl State {
 
             pass.set_bind_group(1, &self.ceil_bg, &[]);
             pass.draw(scene::CEILING_RANGE, 0..1);
+
+            pass.set_pipeline(&self.fire_pipeline);
+            pass.set_bind_group(0, &self.fire_cam_bg, &[]);
+            pass.set_bind_group(1, &self.fire_bg, &[]);
+            pass.set_vertex_buffer(0, self.fire_vb.slice(..));
+            pass.draw(0..6, 0..1);
         }
 
         self.queue.submit([encoder.finish()]);
