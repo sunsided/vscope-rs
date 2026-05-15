@@ -26,6 +26,35 @@ struct LightUniform {
 
 const BUILD: &str = env!("BUILD_NUMBER");
 
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex2d {
+    pos: [f32; 2],
+    uv: [f32; 2],
+}
+
+impl Vertex2d {
+    fn layout() -> wgpu::VertexBufferLayout<'static> {
+        use std::mem::size_of;
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<Self>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x2,
+                    offset: 8,
+                    shader_location: 1,
+                },
+            ],
+        }
+    }
+}
+
 const SHADER_COMMON: &str = r#"
 struct Camera { view_proj: mat4x4<f32> }
 struct Light {
@@ -97,6 +126,24 @@ const SHADER: &str = const_format::concatcp!(
 }
 "#
 );
+
+const COMPASS_SHADER: &str = r#"
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+
+struct VertIn  { @location(0) pos: vec2<f32>, @location(1) uv: vec2<f32> }
+struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
+
+@vertex fn vs_compass(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip = vec4(in.pos, 0.0, 1.0);
+    out.uv   = in.uv;
+    return out;
+}
+@fragment fn fs_compass(in: VertOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, smp, in.uv);
+}
+"#;
 
 const FIRE_SHADER: &str = r#"
 struct Camera { view_proj: mat4x4<f32> }
@@ -252,6 +299,12 @@ struct State {
     fire_cam_bg: wgpu::BindGroup,
     fire_vb: wgpu::Buffer,
     fire_pipeline: wgpu::RenderPipeline,
+    _comp_ring_tex: wgpu::Texture,
+    _comp_arrow_tex: wgpu::Texture,
+    comp_ring_bg: wgpu::BindGroup,
+    comp_arrow_bg: wgpu::BindGroup,
+    compass_vb: wgpu::Buffer,
+    compass_pipeline: wgpu::RenderPipeline,
     last_update: Instant,
     last_fps_tick: Instant,
     frame_count: u32,
@@ -704,6 +757,67 @@ impl State {
         });
         let fire_bg = fire_bg2;
 
+        // Compass HUD: ring (static) + arrow (rotates with -yaw)
+        let (comp_ring_tex, comp_ring_view) =
+            load_dds(&device, &queue, "reference-2/Test/textures/comp_rng.dds");
+        let (comp_arrow_tex, comp_arrow_view) =
+            load_dds(&device, &queue, "reference-2/Test/textures/comp_arr.dds");
+        let comp_ring_bg = make_tex_bg(&comp_ring_view);
+        let comp_arrow_bg = make_tex_bg(&comp_arrow_view);
+
+        // Dynamic vertex buffer: 12 vertices (6 ring + 6 arrow), updated each frame
+        let compass_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("compass vb"),
+            size: (12 * std::mem::size_of::<Vertex2d>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let compass_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("compass shader"),
+            source: wgpu::ShaderSource::Wgsl(COMPASS_SHADER.into()),
+        });
+        let compass_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("compass pl layout"),
+            bind_group_layouts: &[Some(&tex_bgl)],
+            immediate_size: 0,
+        });
+        let compass_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("compass pipeline"),
+            layout: Some(&compass_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &compass_shader,
+                entry_point: Some("vs_compass"),
+                compilation_options: Default::default(),
+                buffers: &[Vertex2d::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &compass_shader,
+                entry_point: Some("fs_compass"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             window,
             surface,
@@ -734,6 +848,12 @@ impl State {
             fire_cam_bg,
             fire_vb,
             fire_pipeline,
+            _comp_ring_tex: comp_ring_tex,
+            _comp_arrow_tex: comp_arrow_tex,
+            comp_ring_bg,
+            comp_arrow_bg,
+            compass_vb,
+            compass_pipeline,
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
             frame_count: 0,
@@ -865,6 +985,28 @@ impl State {
             pass.set_bind_group(1, &self.fire_bg, &[]);
             pass.set_vertex_buffer(0, self.fire_vb.slice(..));
             pass.draw(0..6, 0..1);
+
+            let w = self.config.width as f32;
+            let h = self.config.height as f32;
+            let cx = w - 74.0;
+            let cy = 74.0;
+            let ring = compass_quad(cx, cy, 64.0, 0.0, w, h);
+            let arrow = compass_quad(cx, cy, 64.0, -self.camera.yaw, w, h);
+            let mut verts = [Vertex2d {
+                pos: [0.0; 2],
+                uv: [0.0; 2],
+            }; 12];
+            verts[..6].copy_from_slice(&ring);
+            verts[6..].copy_from_slice(&arrow);
+            self.queue
+                .write_buffer(&self.compass_vb, 0, bytemuck::cast_slice(&verts));
+
+            pass.set_pipeline(&self.compass_pipeline);
+            pass.set_vertex_buffer(0, self.compass_vb.slice(..));
+            pass.set_bind_group(0, &self.comp_ring_bg, &[]);
+            pass.draw(0..6, 0..1);
+            pass.set_bind_group(0, &self.comp_arrow_bg, &[]);
+            pass.draw(6..12, 0..1);
         }
 
         self.queue.submit([encoder.finish()]);
@@ -969,17 +1111,24 @@ fn load_dds(
 ) -> (wgpu::Texture, wgpu::TextureView) {
     let data = std::fs::read(path).unwrap_or_else(|e| panic!("cannot open {path}: {e}"));
     assert!(data.starts_with(b"DDS "), "not a DDS file: {path}");
-    // DDS header layout (all LE u32):
-    //   offset 12: height, offset 16: width
-    //   offset 128: mip-0 pixel data
+    // DDS header: offset 12=height, 16=width, 84..88=fourcc, 128=pixel data
     let height = u32::from_le_bytes(data[12..16].try_into().unwrap());
     let width = u32::from_le_bytes(data[16..20].try_into().unwrap());
+    let fourcc = &data[84..88];
     let pixel_data = &data[128..];
 
-    // BC1 (DXT1): 4x4 blocks, 8 bytes each
+    let (format, bytes_per_block) = match fourcc {
+        b"DXT1" => (wgpu::TextureFormat::Bc1RgbaUnormSrgb, 8u32),
+        b"DXT2" | b"DXT3" => (wgpu::TextureFormat::Bc2RgbaUnorm, 16u32),
+        b"DXT4" | b"DXT5" => (wgpu::TextureFormat::Bc3RgbaUnorm, 16u32),
+        _ => panic!(
+            "unsupported DDS fourcc {:?} in {path}",
+            std::str::from_utf8(fourcc)
+        ),
+    };
     let blocks_wide = (width + 3) / 4;
     let blocks_high = (height + 3) / 4;
-    let bytes_per_row = blocks_wide * 8;
+    let bytes_per_row = blocks_wide * bytes_per_block;
     let mip0_bytes = (bytes_per_row * blocks_high) as usize;
 
     let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -992,7 +1141,7 @@ fn load_dds(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -1019,6 +1168,33 @@ fn load_dds(
 
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
+}
+
+fn compass_quad(cx: f32, cy: f32, half: f32, angle: f32, w: f32, h: f32) -> [Vertex2d; 6] {
+    let (ca, sa) = (angle.cos(), angle.sin());
+    let rot = |x: f32, y: f32| -> (f32, f32) { (x * ca - y * sa, x * sa + y * ca) };
+    let ndc = |x: f32, y: f32| -> [f32; 2] { [(cx + x) / w * 2.0 - 1.0, 1.0 - (cy + y) / h * 2.0] };
+    let (x0, y0) = rot(-half, -half);
+    let tl = Vertex2d {
+        pos: ndc(x0, y0),
+        uv: [0.0, 0.0],
+    };
+    let (x1, y1) = rot(half, -half);
+    let tr = Vertex2d {
+        pos: ndc(x1, y1),
+        uv: [1.0, 0.0],
+    };
+    let (x2, y2) = rot(half, half);
+    let br = Vertex2d {
+        pos: ndc(x2, y2),
+        uv: [1.0, 1.0],
+    };
+    let (x3, y3) = rot(-half, half);
+    let bl = Vertex2d {
+        pos: ndc(x3, y3),
+        uv: [0.0, 1.0],
+    };
+    [tl, bl, tr, bl, br, tr]
 }
 
 fn update_camera(cam: &mut Camera, keys: &HashSet<KeyCode>, dt: f32) {
