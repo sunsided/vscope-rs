@@ -1,5 +1,6 @@
 mod camera;
 mod fire;
+mod particles;
 mod scene;
 mod water;
 
@@ -265,6 +266,28 @@ const TAU: f32 = 6.28318530;
 }
 "#;
 
+const PARTICLE_SHADER: &str = r#"
+struct Camera { view_proj: mat4x4<f32> }
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
+
+struct VertIn  { @location(0) position: vec3<f32>, @location(1) color: vec4<f32>, @location(2) uv: vec2<f32> }
+struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f32>, @location(1) uv: vec2<f32> }
+
+@vertex fn vs_particle(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip  = camera.view_proj * vec4(in.position, 1.0);
+    out.color = in.color;
+    out.uv    = in.uv;
+    return out;
+}
+@fragment fn fs_particle(in: VertOut) -> @location(0) vec4<f32> {
+    let t = textureSample(tex, smp, in.uv);
+    return vec4(in.color.rgb, in.color.a * t.a);
+}
+"#;
+
 fn main() {
     env_logger::init();
     let event_loop = EventLoop::new().unwrap();
@@ -421,6 +444,13 @@ struct State {
     water_floor_bg: wgpu::BindGroup,
     water_vb: wgpu::Buffer,
     water_pipeline: wgpu::RenderPipeline,
+    particles: particles::Particles,
+    _particle_tex: wgpu::Texture,
+    particle_cam_bg: wgpu::BindGroup,
+    particle_tex_bg: wgpu::BindGroup,
+    particle_vb: wgpu::Buffer,
+    particle_pipeline: wgpu::RenderPipeline,
+    particle_scratch: Vec<particles::Vertex>,
     last_update: Instant,
     last_fps_tick: Instant,
     frame_count: u32,
@@ -1364,6 +1394,133 @@ impl State {
             cache: None,
         });
 
+        // Particle system: sparks above the fire
+        let particles = particles::Particles::new([3.5, 2.0, -7.5]);
+        let (particle_tex, particle_tex_view) = make_particle_sprite(&device, &queue);
+        let particle_cam_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("particle cam bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let particle_tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("particle tex bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let particle_cam_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("particle cam bg"),
+            layout: &particle_cam_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+        let particle_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("particle smp"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let particle_tex_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("particle tex bg"),
+            layout: &particle_tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&particle_tex_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&particle_sampler),
+                },
+            ],
+        });
+        let particle_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particle vb"),
+            size: (particles::MAX * 6 * std::mem::size_of::<particles::Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("particle shader"),
+            source: wgpu::ShaderSource::Wgsl(PARTICLE_SHADER.into()),
+        });
+        let particle_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("particle pl layout"),
+            bind_group_layouts: &[Some(&particle_cam_bgl), Some(&particle_tex_bgl)],
+            immediate_size: 0,
+        });
+        let particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("particle pipeline"),
+            layout: Some(&particle_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &particle_shader,
+                entry_point: Some("vs_particle"),
+                compilation_options: Default::default(),
+                buffers: &[particles::Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &particle_shader,
+                entry_point: Some("fs_particle"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             window,
             surface,
@@ -1423,6 +1580,13 @@ impl State {
             water_floor_bg,
             water_vb,
             water_pipeline,
+            particles,
+            _particle_tex: particle_tex,
+            particle_cam_bg,
+            particle_tex_bg,
+            particle_vb,
+            particle_pipeline,
+            particle_scratch: Vec::with_capacity(particles::MAX * 6),
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
             frame_count: 0,
@@ -1496,6 +1660,19 @@ impl State {
                 depth_or_array_layers: 1,
             },
         );
+
+        let cam_right = self.camera.right().to_array();
+        let cam_up = [0.0f32, 1.0, 0.0];
+        self.particles.update(dt);
+        self.particles
+            .fill_vertices(cam_right, cam_up, &mut self.particle_scratch);
+        if !self.particle_scratch.is_empty() {
+            self.queue.write_buffer(
+                &self.particle_vb,
+                0,
+                bytemuck::cast_slice(&self.particle_scratch),
+            );
+        }
 
         self.fire.update();
         self.queue.write_texture(
@@ -1609,6 +1786,15 @@ impl State {
             pass.set_vertex_buffer(0, self.fire_vb.slice(..));
             pass.draw(0..6, 0..1);
 
+            if !self.particle_scratch.is_empty() {
+                let count = self.particle_scratch.len() as u32;
+                pass.set_pipeline(&self.particle_pipeline);
+                pass.set_bind_group(0, &self.particle_cam_bg, &[]);
+                pass.set_bind_group(1, &self.particle_tex_bg, &[]);
+                pass.set_vertex_buffer(0, self.particle_vb.slice(..));
+                pass.draw(0..count, 0..1);
+            }
+
             let w = self.config.width as f32;
             let h = self.config.height as f32;
             let cx = w - 74.0;
@@ -1657,6 +1843,61 @@ impl State {
             self.last_fps_tick = Instant::now();
         }
     }
+}
+
+fn make_particle_sprite(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    const S: u32 = 16;
+    let mut pixels = [0u8; S as usize * S as usize * 4];
+    for y in 0..S as usize {
+        for x in 0..S as usize {
+            let dx = (x as f32 - (S as f32 - 1.0) * 0.5) / ((S as f32 - 1.0) * 0.5);
+            let dy = (y as f32 - (S as f32 - 1.0) * 0.5) / ((S as f32 - 1.0) * 0.5);
+            let a = ((-3.0 * (dx * dx + dy * dy)).exp() * 255.0) as u8;
+            let i = (y * S as usize + x) * 4;
+            pixels[i] = 255;
+            pixels[i + 1] = 255;
+            pixels[i + 2] = 255;
+            pixels[i + 3] = a;
+        }
+    }
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("particle sprite"),
+        size: wgpu::Extent3d {
+            width: S,
+            height: S,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(S * 4),
+            rows_per_image: Some(S),
+        },
+        wgpu::Extent3d {
+            width: S,
+            height: S,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
 }
 
 fn make_depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
