@@ -1,0 +1,40 @@
+use glam::{Mat4, Vec3};
+
+pub struct Camera {
+    pub position: Vec3,
+    /// Rotation around Y axis in radians.
+    pub yaw: f32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CameraUniform {
+    pub view_proj: [[f32; 4]; 4],
+}
+
+impl Camera {
+    pub fn new() -> Self {
+        // Start in Room 1, roughly centre, looking toward -Z (into the room).
+        Self {
+            position: Vec3::new(3.5, 1.5, -4.5),
+            yaw: 0.0,
+        }
+    }
+
+    pub fn forward(&self) -> Vec3 {
+        Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos())
+    }
+
+    pub fn right(&self) -> Vec3 {
+        Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin())
+    }
+
+    pub fn build_uniform(&self, aspect: f32) -> CameraUniform {
+        let view = Mat4::look_at_rh(self.position, self.position + self.forward(), Vec3::Y);
+        // 90° vertical FOV matches original viewcone comment ("FOV~90°").
+        let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, aspect, 0.1, 200.0);
+        CameraUniform {
+            view_proj: (proj * view).to_cols_array_2d(),
+        }
+    }
+}
