@@ -24,6 +24,14 @@ struct LightUniform {
     ambient: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct FlagUniform {
+    view_proj: [[f32; 4]; 4],
+    time: f32,
+    _pad: [f32; 3],
+}
+
 const BUILD: &str = env!("BUILD_NUMBER");
 
 #[repr(C)]
@@ -198,6 +206,35 @@ struct VertOut {
 }
 "#;
 
+const FLAG_SHADER: &str = r#"
+struct FlagUniform {
+    view_proj: mat4x4<f32>,
+    time: f32,
+}
+@group(0) @binding(0) var<uniform> u: FlagUniform;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
+
+struct VertIn  { @location(0) position: vec3<f32>, @location(3) uv: vec2<f32> }
+struct VertOut { @builtin(position) clip_pos: vec4<f32>, @location(0) uv: vec2<f32> }
+
+@vertex fn vs_flag(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip_pos = u.view_proj * vec4(in.position, 1.0);
+    out.uv = in.uv;
+    return out;
+}
+
+const TAU: f32 = 6.28318530;
+
+@fragment fn fs_flag(in: VertOut) -> @location(0) vec4<f32> {
+    let phase = u.time * 100.0;
+    let dx = sin((in.uv.y * 128.0 + phase) * TAU / 128.0) * (10.0 / 128.0);
+    let dy = sin((in.uv.x * 128.0 + phase) * TAU / 128.0) * (20.0 / 128.0);
+    return textureSample(tex, smp, vec2(in.uv.x + dx, in.uv.y + dy));
+}
+"#;
+
 fn main() {
     env_logger::init();
     let event_loop = EventLoop::new().unwrap();
@@ -340,6 +377,13 @@ struct State {
     logo_bg: wgpu::BindGroup,
     logo_vb: wgpu::Buffer,
     logo_pipeline: wgpu::RenderPipeline,
+    flag_uniform_buffer: wgpu::Buffer,
+    flag_bg: wgpu::BindGroup,
+    _flag_tex: wgpu::Texture,
+    flag_tex_bg: wgpu::BindGroup,
+    flag_vb: wgpu::Buffer,
+    flag_pipeline: wgpu::RenderPipeline,
+    start_time: Instant,
     last_update: Instant,
     last_fps_tick: Instant,
     frame_count: u32,
@@ -978,6 +1022,133 @@ impl State {
             mapped_at_creation: false,
         });
 
+        // Flag effect: logo texture warped by sin waves on west wall of Room 1
+        let (flag_tex, flag_tex_view) = load_dds(&device, &queue, "reference-2/ftb/logobig.dds");
+        let flag_tex_bg = make_tex_bg(&flag_tex_view);
+        let flag_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("flag bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let flag_initial = FlagUniform {
+            view_proj: cam_uniform.view_proj,
+            time: 0.0,
+            _pad: [0.0; 3],
+        };
+        let flag_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("flag uniform"),
+            contents: bytemuck::bytes_of(&flag_initial),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let flag_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("flag bg"),
+            layout: &flag_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: flag_uniform_buffer.as_entire_binding(),
+            }],
+        });
+        // Flag quad: east wall (x=0), facing +X into room, y=0.3..2.7, z=-1.5..-5.5
+        // When viewer faces this wall (looking -X), right = -Z, so z=-1.5 is left (u=0),
+        // z=-5.5 is right (u=1). CCW winding: tl, bl, tr | bl, br, tr.
+        let fn_ = [1.0f32, 0.0, 0.0];
+        let fc = [1.0f32, 1.0, 1.0, 1.0];
+        let flag_verts = [
+            scene::Vertex {
+                position: [0.05, 2.7, -1.5],
+                normal: fn_,
+                color: fc,
+                uv: [0.0, 0.0],
+            },
+            scene::Vertex {
+                position: [0.05, 0.3, -1.5],
+                normal: fn_,
+                color: fc,
+                uv: [0.0, 1.0],
+            },
+            scene::Vertex {
+                position: [0.05, 2.7, -5.5],
+                normal: fn_,
+                color: fc,
+                uv: [1.0, 0.0],
+            },
+            scene::Vertex {
+                position: [0.05, 0.3, -1.5],
+                normal: fn_,
+                color: fc,
+                uv: [0.0, 1.0],
+            },
+            scene::Vertex {
+                position: [0.05, 0.3, -5.5],
+                normal: fn_,
+                color: fc,
+                uv: [1.0, 1.0],
+            },
+            scene::Vertex {
+                position: [0.05, 2.7, -5.5],
+                normal: fn_,
+                color: fc,
+                uv: [1.0, 0.0],
+            },
+        ];
+        let flag_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("flag vb"),
+            contents: bytemuck::cast_slice(&flag_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let flag_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("flag shader"),
+            source: wgpu::ShaderSource::Wgsl(FLAG_SHADER.into()),
+        });
+        let flag_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("flag pl layout"),
+            bind_group_layouts: &[Some(&flag_bgl), Some(&tex_bgl)],
+            immediate_size: 0,
+        });
+        let flag_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("flag pipeline"),
+            layout: Some(&flag_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &flag_shader,
+                entry_point: Some("vs_flag"),
+                compilation_options: Default::default(),
+                buffers: &[scene::Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &flag_shader,
+                entry_point: Some("fs_flag"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             window,
             surface,
@@ -1023,6 +1194,13 @@ impl State {
             logo_bg,
             logo_vb,
             logo_pipeline,
+            flag_uniform_buffer,
+            flag_bg,
+            _flag_tex: flag_tex,
+            flag_tex_bg,
+            flag_vb,
+            flag_pipeline,
+            start_time: Instant::now(),
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
             frame_count: 0,
@@ -1051,6 +1229,17 @@ impl State {
         let cam_uniform = self.camera.build_uniform(aspect);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&cam_uniform));
+
+        let flag_uniform = FlagUniform {
+            view_proj: cam_uniform.view_proj,
+            time: self.start_time.elapsed().as_secs_f32(),
+            _pad: [0.0; 3],
+        };
+        self.queue.write_buffer(
+            &self.flag_uniform_buffer,
+            0,
+            bytemuck::bytes_of(&flag_uniform),
+        );
 
         let sky_uniform = self.camera.build_sky_uniform(aspect);
         self.queue
@@ -1157,6 +1346,12 @@ impl State {
 
             pass.set_bind_group(1, &self.ceil_bg, &[]);
             pass.draw(scene::CEILING_RANGE, 0..1);
+
+            pass.set_pipeline(&self.flag_pipeline);
+            pass.set_bind_group(0, &self.flag_bg, &[]);
+            pass.set_bind_group(1, &self.flag_tex_bg, &[]);
+            pass.set_vertex_buffer(0, self.flag_vb.slice(..));
+            pass.draw(0..6, 0..1);
 
             pass.set_pipeline(&self.fire_pipeline);
             pass.set_bind_group(0, &self.fire_cam_bg, &[]);
