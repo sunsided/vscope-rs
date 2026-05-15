@@ -1,6 +1,7 @@
 mod camera;
 mod fire;
 mod scene;
+mod water;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -206,6 +207,35 @@ struct VertOut {
 }
 "#;
 
+const WATER_SHADER: &str = r#"
+struct Camera { view_proj: mat4x4<f32> }
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(1) @binding(0) var height_tex: texture_2d<f32>;
+@group(1) @binding(1) var height_smp: sampler;
+@group(2) @binding(0) var floor_tex:  texture_2d<f32>;
+@group(2) @binding(1) var floor_smp:  sampler;
+
+struct VertIn  { @location(0) position: vec3<f32>, @location(3) uv: vec2<f32> }
+struct VertOut { @builtin(position) clip_pos: vec4<f32>, @location(0) uv: vec2<f32> }
+
+@vertex fn vs_water(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip_pos = camera.view_proj * vec4(in.position, 1.0);
+    out.uv = in.uv;
+    return out;
+}
+
+@fragment fn fs_water(in: VertOut) -> @location(0) vec4<f32> {
+    let d  = 1.0 / 128.0;
+    let h  = textureSample(height_tex, height_smp, in.uv).r;
+    let hx = textureSample(height_tex, height_smp, in.uv + vec2(d, 0.0)).r;
+    let hy = textureSample(height_tex, height_smp, in.uv + vec2(0.0, d)).r;
+    let disp = vec2(hx - h, hy - h) * 3.0;
+    let col = textureSample(floor_tex, floor_smp, in.uv + disp);
+    return vec4(col.rgb * vec3(0.65, 0.82, 1.0), 0.78);
+}
+"#;
+
 const FLAG_SHADER: &str = r#"
 struct FlagUniform {
     view_proj: mat4x4<f32>,
@@ -384,6 +414,13 @@ struct State {
     flag_vb: wgpu::Buffer,
     flag_pipeline: wgpu::RenderPipeline,
     start_time: Instant,
+    water: water::Water,
+    water_tex: wgpu::Texture,
+    water_cam_bg: wgpu::BindGroup,
+    water_height_bg: wgpu::BindGroup,
+    water_floor_bg: wgpu::BindGroup,
+    water_vb: wgpu::Buffer,
+    water_pipeline: wgpu::RenderPipeline,
     last_update: Instant,
     last_fps_tick: Instant,
     frame_count: u32,
@@ -1022,6 +1059,184 @@ impl State {
             mapped_at_creation: false,
         });
 
+        // Water effect: pool covering most of Room 1 floor
+        let water = water::Water::new();
+        let water_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("water height"),
+            size: wgpu::Extent3d {
+                width: water::W as u32,
+                height: water::H as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let water_tex_view = water_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let water_height_smp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("water height smp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let water_cam_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water cam bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let water_height_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water height bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let water_cam_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water cam bg"),
+            layout: &water_cam_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+        let water_height_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water height bg"),
+            layout: &water_height_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&water_tex_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&water_height_smp),
+                },
+            ],
+        });
+        let water_floor_bg = make_tex_bg(&floor_view);
+        // Water quad: flat pool at y=0.01 covering most of Room 1 (x=0.5..6.5, z=-1.5..-7.5)
+        let wn = [0.0f32, 1.0, 0.0];
+        let wc = [1.0f32; 4];
+        let water_verts = [
+            scene::Vertex {
+                position: [0.5, 0.01, -1.5],
+                normal: wn,
+                color: wc,
+                uv: [0.0, 0.0],
+            },
+            scene::Vertex {
+                position: [6.5, 0.01, -1.5],
+                normal: wn,
+                color: wc,
+                uv: [1.0, 0.0],
+            },
+            scene::Vertex {
+                position: [0.5, 0.01, -7.5],
+                normal: wn,
+                color: wc,
+                uv: [0.0, 1.0],
+            },
+            scene::Vertex {
+                position: [6.5, 0.01, -1.5],
+                normal: wn,
+                color: wc,
+                uv: [1.0, 0.0],
+            },
+            scene::Vertex {
+                position: [6.5, 0.01, -7.5],
+                normal: wn,
+                color: wc,
+                uv: [1.0, 1.0],
+            },
+            scene::Vertex {
+                position: [0.5, 0.01, -7.5],
+                normal: wn,
+                color: wc,
+                uv: [0.0, 1.0],
+            },
+        ];
+        let water_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("water vb"),
+            contents: bytemuck::cast_slice(&water_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let water_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water shader"),
+            source: wgpu::ShaderSource::Wgsl(WATER_SHADER.into()),
+        });
+        let water_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water pl layout"),
+            bind_group_layouts: &[
+                Some(&water_cam_bgl),
+                Some(&water_height_bgl),
+                Some(&tex_bgl),
+            ],
+            immediate_size: 0,
+        });
+        let water_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("water pipeline"),
+            layout: Some(&water_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &water_shader,
+                entry_point: Some("vs_water"),
+                compilation_options: Default::default(),
+                buffers: &[scene::Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &water_shader,
+                entry_point: Some("fs_water"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Flag effect: logo texture warped by sin waves on west wall of Room 1
         let (flag_tex, flag_tex_view) = load_dds(&device, &queue, "reference-2/ftb/logobig.dds");
         let flag_tex_bg = make_tex_bg(&flag_tex_view);
@@ -1201,6 +1416,13 @@ impl State {
             flag_vb,
             flag_pipeline,
             start_time: Instant::now(),
+            water,
+            water_tex,
+            water_cam_bg,
+            water_height_bg,
+            water_floor_bg,
+            water_vb,
+            water_pipeline,
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
             frame_count: 0,
@@ -1253,6 +1475,27 @@ impl State {
         };
         self.queue
             .write_buffer(&self.light_buffer, 0, bytemuck::bytes_of(&light_uniform));
+
+        self.water.update(dt);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.water_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.water.pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(water::W as u32),
+                rows_per_image: Some(water::H as u32),
+            },
+            wgpu::Extent3d {
+                width: water::W as u32,
+                height: water::H as u32,
+                depth_or_array_layers: 1,
+            },
+        );
 
         self.fire.update();
         self.queue.write_texture(
@@ -1346,6 +1589,13 @@ impl State {
 
             pass.set_bind_group(1, &self.ceil_bg, &[]);
             pass.draw(scene::CEILING_RANGE, 0..1);
+
+            pass.set_pipeline(&self.water_pipeline);
+            pass.set_bind_group(0, &self.water_cam_bg, &[]);
+            pass.set_bind_group(1, &self.water_height_bg, &[]);
+            pass.set_bind_group(2, &self.water_floor_bg, &[]);
+            pass.set_vertex_buffer(0, self.water_vb.slice(..));
+            pass.draw(0..6, 0..1);
 
             pass.set_pipeline(&self.flag_pipeline);
             pass.set_bind_group(0, &self.flag_bg, &[]);
