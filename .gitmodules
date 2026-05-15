@@ -1,3 +1,6 @@
 [submodule "reference"]
 	path = reference
 	url = git@github.com:sunsided/vscope.git
+[submodule "reference-2"]
+	path = reference-2
+	url = git@github.com:sunsided/vscope-snapshot.git
