@@ -127,6 +127,28 @@ const SHADER: &str = const_format::concatcp!(
 "#
 );
 
+const SKY_SHADER: &str = r#"
+struct Camera { view_proj: mat4x4<f32> }
+@group(0) @binding(0) var<uniform> camera: Camera;
+
+struct VertIn  { @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,
+                 @location(2) color: vec4<f32>,     @location(3) uv: vec2<f32> }
+struct VertOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_y: f32 }
+
+@vertex fn vs_sky(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip_pos = camera.view_proj * vec4(in.position, 1.0);
+    out.world_y  = in.position.y;
+    return out;
+}
+@fragment fn fs_sky(in: VertOut) -> @location(0) vec4<f32> {
+    let t       = clamp(in.world_y / 30.0 + 0.4, 0.0, 1.0);
+    let horizon = vec3(0.56, 0.63, 0.70);
+    let zenith  = vec3(0.10, 0.20, 0.48);
+    return vec4(mix(horizon, zenith, t * t), 1.0);
+}
+"#;
+
 const COMPASS_SHADER: &str = r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
@@ -303,6 +325,11 @@ struct State {
     fire_cam_bg: wgpu::BindGroup,
     fire_vb: wgpu::Buffer,
     fire_pipeline: wgpu::RenderPipeline,
+    sky_vb: wgpu::Buffer,
+    sky_vertex_count: u32,
+    sky_cam_buffer: wgpu::Buffer,
+    sky_cam_bg: wgpu::BindGroup,
+    sky_pipeline: wgpu::RenderPipeline,
     _comp_ring_tex: wgpu::Texture,
     _comp_arrow_tex: wgpu::Texture,
     comp_ring_bg: wgpu::BindGroup,
@@ -589,6 +616,85 @@ impl State {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Sky dome
+        let sky_verts = generate_sky_sphere(32, 16, 30.0);
+        let sky_vertex_count = sky_verts.len() as u32;
+        let sky_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky vb"),
+            contents: bytemuck::cast_slice(&sky_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let sky_cam_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky cam"),
+            contents: bytemuck::bytes_of(&cam_uniform),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let sky_cam_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky cam bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let sky_cam_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky cam bg"),
+            layout: &sky_cam_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: sky_cam_buffer.as_entire_binding(),
+            }],
+        });
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky shader"),
+            source: wgpu::ShaderSource::Wgsl(SKY_SHADER.into()),
+        });
+        let sky_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky pl layout"),
+            bind_group_layouts: &[Some(&sky_cam_bgl)],
+            immediate_size: 0,
+        });
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky pipeline"),
+            layout: Some(&sky_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: Some("vs_sky"),
+                compilation_options: Default::default(),
+                buffers: &[scene::Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs_sky"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -902,6 +1008,11 @@ impl State {
             fire_cam_bg,
             fire_vb,
             fire_pipeline,
+            sky_vb,
+            sky_vertex_count,
+            sky_cam_buffer,
+            sky_cam_bg,
+            sky_pipeline,
             _comp_ring_tex: comp_ring_tex,
             _comp_arrow_tex: comp_arrow_tex,
             comp_ring_bg,
@@ -940,6 +1051,10 @@ impl State {
         let cam_uniform = self.camera.build_uniform(aspect);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&cam_uniform));
+
+        let sky_uniform = self.camera.build_sky_uniform(aspect);
+        self.queue
+            .write_buffer(&self.sky_cam_buffer, 0, bytemuck::bytes_of(&sky_uniform));
 
         let light_uniform = LightUniform {
             position: self.camera.position.to_array(),
@@ -1022,6 +1137,11 @@ impl State {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.set_bind_group(0, &self.sky_cam_bg, &[]);
+            pass.set_vertex_buffer(0, self.sky_vb.slice(..));
+            pass.draw(0..self.sky_vertex_count, 0..1);
 
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
@@ -1235,6 +1355,44 @@ fn load_dds(
 
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
+}
+
+fn generate_sky_sphere(edges: usize, rows: usize, radius: f32) -> Vec<scene::Vertex> {
+    use std::f32::consts::PI;
+    let total = rows * 2;
+    let sh = 2.0 * PI / edges as f32;
+    let sv = (PI / 2.0) / rows as f32;
+    let cols = edges + 1;
+    let mut p = vec![[0.0f32; 3]; (total + 1) * cols];
+    for row in 1..total {
+        let av = sv * row as f32 - sv * rows as f32;
+        for e in 0..=edges {
+            let ah = sh * e as f32;
+            p[row * cols + e] = [ah.cos() * av.cos(), av.sin(), ah.sin() * av.cos()];
+        }
+    }
+    for e in 0..=edges {
+        p[e] = [0.0, -1.0, 0.0];
+    }
+    for e in 0..=edges {
+        p[total * cols + e] = [0.0, 1.0, 0.0];
+    }
+
+    let v = |q: [f32; 3]| scene::Vertex {
+        position: [q[0] * radius, q[1] * radius, q[2] * radius],
+        normal: [-q[0], -q[1], -q[2]],
+        color: [1.0; 4],
+        uv: [q[0].asin() / PI + 0.5, -q[1].asin() / PI + 0.5],
+    };
+    let mut verts = Vec::with_capacity(total * edges * 6);
+    for row in 0..total {
+        for e in 0..edges {
+            let (bl, br) = (p[row * cols + e], p[row * cols + e + 1]);
+            let (tl, tr) = (p[(row + 1) * cols + e], p[(row + 1) * cols + e + 1]);
+            verts.extend_from_slice(&[v(tl), v(bl), v(br), v(tl), v(br), v(tr)]);
+        }
+    }
+    verts
 }
 
 fn rect_quad(cx: f32, cy: f32, hw: f32, hh: f32, w: f32, h: f32) -> [Vertex2d; 6] {

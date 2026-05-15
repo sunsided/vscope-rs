@@ -34,6 +34,16 @@ impl Camera {
         Vec3::new(self.yaw.cos(), 0.0, -self.yaw.sin())
     }
 
+    pub fn build_sky_uniform(&self, aspect: f32) -> CameraUniform {
+        let view = Mat4::look_at_rh(self.position, self.position + self.forward(), Vec3::Y);
+        // Zero translation so the dome follows camera rotation only (appears at infinity).
+        let view_rot = Mat4::from_cols(view.x_axis, view.y_axis, view.z_axis, glam::Vec4::W);
+        let proj = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, aspect, 0.1, 200.0);
+        CameraUniform {
+            view_proj: (proj * view_rot).to_cols_array_2d(),
+        }
+    }
+
     pub fn build_uniform(&self, aspect: f32) -> CameraUniform {
         let view = Mat4::look_at_rh(self.position, self.position + self.forward(), Vec3::Y);
         // 90° vertical FOV matches original viewcone comment ("FOV~90°").
