@@ -143,6 +143,10 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 @fragment fn fs_compass(in: VertOut) -> @location(0) vec4<f32> {
     return textureSample(tex, smp, in.uv);
 }
+@fragment fn fs_logo(in: VertOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, smp, in.uv);
+    return vec4(c.rgb, c.a * (192.0 / 255.0));
+}
 "#;
 
 const FIRE_SHADER: &str = r#"
@@ -308,6 +312,7 @@ struct State {
     _logo_tex: wgpu::Texture,
     logo_bg: wgpu::BindGroup,
     logo_vb: wgpu::Buffer,
+    logo_pipeline: wgpu::RenderPipeline,
     last_update: Instant,
     last_fps_tick: Instant,
     frame_count: u32,
@@ -821,6 +826,42 @@ impl State {
             cache: None,
         });
 
+        let logo_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("logo pipeline"),
+            layout: Some(&compass_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &compass_shader,
+                entry_point: Some("vs_compass"),
+                compilation_options: Default::default(),
+                buffers: &[Vertex2d::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &compass_shader,
+                entry_point: Some("fs_logo"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Engine logo: bottom-right corner, 184x65 px, alpha-blended
         let (logo_tex, logo_view) = load_dds(&device, &queue, "reference-2/ftb/logobig.dds");
         let logo_bg = make_tex_bg(&logo_view);
@@ -870,6 +911,7 @@ impl State {
             _logo_tex: logo_tex,
             logo_bg,
             logo_vb,
+            logo_pipeline,
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
             frame_count: 0,
@@ -1024,10 +1066,11 @@ impl State {
             pass.set_bind_group(0, &self.comp_arrow_bg, &[]);
             pass.draw(6..12, 0..1);
 
-            // Logo: 184x65 px, bottom-right corner with 20 px margin
+            // Logo: 184x65 px, bottom-right corner with 20 px margin, 75% opacity
             let logo = rect_quad(w - 112.0, h - 52.5, 92.0, 32.5, w, h);
             self.queue
                 .write_buffer(&self.logo_vb, 0, bytemuck::cast_slice(&logo));
+            pass.set_pipeline(&self.logo_pipeline);
             pass.set_bind_group(0, &self.logo_bg, &[]);
             pass.set_vertex_buffer(0, self.logo_vb.slice(..));
             pass.draw(0..6, 0..1);
