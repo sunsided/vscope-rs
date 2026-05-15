@@ -4,6 +4,8 @@ pub struct Camera {
     pub position: Vec3,
     /// Rotation around Y axis in radians.
     pub yaw: f32,
+    /// Rotation around X axis in radians, clamped to ±89°.
+    pub pitch: f32,
 }
 
 #[repr(C)]
@@ -18,11 +20,14 @@ impl Camera {
         Self {
             position: Vec3::new(3.5, 1.5, -4.5),
             yaw: 0.0,
+            pitch: 0.0,
         }
     }
 
     pub fn forward(&self) -> Vec3 {
-        Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos())
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        Vec3::new(-sy * cp, sp, -cy * cp)
     }
 
     pub fn right(&self) -> Vec3 {

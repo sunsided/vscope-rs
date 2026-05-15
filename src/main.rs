@@ -7,10 +7,10 @@ use std::time::Instant;
 
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 use camera::Camera;
 
@@ -25,7 +25,7 @@ struct LightUniform {
 
 const BUILD: u32 = 1;
 
-const SHADER: &str = r#"
+const SHADER_COMMON: &str = r#"
 struct Camera { view_proj: mat4x4<f32> }
 struct Light {
     position: vec3<f32>,
@@ -35,6 +35,8 @@ struct Light {
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<uniform> light:  Light;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
 
 struct VertIn {
     @location(0) position: vec3<f32>,
@@ -42,17 +44,12 @@ struct VertIn {
     @location(2) color:    vec4<f32>,
     @location(3) uv:       vec2<f32>,
 }
-@group(1) @binding(0) var tex:      texture_2d<f32>;
-@group(1) @binding(1) var smp:      sampler;
-@group(2) @binding(0) var ramp_tex: texture_2d<f32>;
-@group(2) @binding(1) var ramp_smp: sampler;
-
 struct VertOut {
-    @builtin(position) clip_pos:   vec4<f32>,
-    @location(0)       color:      vec4<f32>,
-    @location(1)       world_pos:  vec3<f32>,
-    @location(2)       normal:     vec3<f32>,
-    @location(3)       uv:         vec2<f32>,
+    @builtin(position) clip_pos:  vec4<f32>,
+    @location(0)       color:     vec4<f32>,
+    @location(1)       world_pos: vec3<f32>,
+    @location(2)       normal:    vec3<f32>,
+    @location(3)       uv:        vec2<f32>,
 }
 
 @vertex fn vs_main(in: VertIn) -> VertOut {
@@ -64,6 +61,30 @@ struct VertOut {
     out.uv        = in.uv;
     return out;
 }
+"#;
+
+#[cfg(not(feature = "toon"))]
+const SHADER: &str = const_format::concatcp!(
+    SHADER_COMMON,
+    r#"
+@fragment fn fs_main(in: VertOut) -> @location(0) vec4<f32> {
+    let to_light = light.position - in.world_pos;
+    let dist     = length(to_light);
+    let atten    = 1.0 - clamp(dist / light.range, 0.0, 1.0);
+    let ndotl    = max(dot(normalize(in.normal), normalize(to_light)), 0.0);
+    let lit      = light.ambient.rgb + light.diffuse.rgb * (ndotl * atten);
+    let tex_col  = textureSample(tex, smp, in.uv);
+    return vec4(tex_col.rgb * in.color.rgb * lit, tex_col.a * in.color.a);
+}
+"#
+);
+
+#[cfg(feature = "toon")]
+const SHADER: &str = const_format::concatcp!(
+    SHADER_COMMON,
+    r#"
+@group(2) @binding(0) var ramp_tex: texture_2d<f32>;
+@group(2) @binding(1) var ramp_smp: sampler;
 
 @fragment fn fs_main(in: VertOut) -> @location(0) vec4<f32> {
     let to_light = light.position - in.world_pos;
@@ -73,7 +94,8 @@ struct VertOut {
     let tex_col  = textureSample(tex, smp, in.uv);
     return vec4(tex_col.rgb * in.color.rgb * lit, tex_col.a * in.color.a);
 }
-"#;
+"#
+);
 
 fn main() {
     env_logger::init();
@@ -98,6 +120,10 @@ impl ApplicationHandler for App {
                 )
                 .unwrap(),
         );
+        let _ = window
+            .set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+        window.set_cursor_visible(false);
         self.state = Some(pollster::block_on(State::new(window)));
     }
 
@@ -105,11 +131,32 @@ impl ApplicationHandler for App {
         let Some(state) = &mut self.state else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(false) => {
+                if let Some(s) = &self.state {
+                    let _ = s.window.set_cursor_grab(CursorGrabMode::None);
+                    s.window.set_cursor_visible(true);
+                }
+            }
+            WindowEvent::Focused(true) => {
+                if let Some(s) = &self.state {
+                    let _ = s
+                        .window
+                        .set_cursor_grab(CursorGrabMode::Locked)
+                        .or_else(|_| s.window.set_cursor_grab(CursorGrabMode::Confined));
+                    s.window.set_cursor_visible(false);
+                }
+            }
             WindowEvent::Resized(size) => state.resize(size),
             WindowEvent::KeyboardInput {
                 event: key_event, ..
             } => {
                 if let PhysicalKey::Code(code) = key_event.physical_key {
+                    if code == KeyCode::Escape
+                        && key_event.state == winit::event::ElementState::Pressed
+                    {
+                        event_loop.exit();
+                        return;
+                    }
                     match key_event.state {
                         winit::event::ElementState::Pressed => {
                             self.keys.insert(code);
@@ -127,6 +174,24 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        const SENSITIVITY: f32 = 0.002;
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            let Some(state) = &mut self.state else { return };
+            state.camera.yaw -= dx as f32 * SENSITIVITY;
+            state.camera.pitch -= dy as f32 * SENSITIVITY;
+            state.camera.pitch = state.camera.pitch.clamp(
+                -std::f32::consts::FRAC_PI_2 * 0.99,
+                std::f32::consts::FRAC_PI_2 * 0.99,
+            );
+        }
+    }
 }
 
 struct State {
@@ -142,7 +207,9 @@ struct State {
     camera_buffer: wgpu::Buffer,
     light_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
+    #[cfg(feature = "toon")]
     _toon_ramp: wgpu::Texture,
+    #[cfg(feature = "toon")]
     toon_bg: wgpu::BindGroup,
     _floor_tex: wgpu::Texture,
     _wall_tex: wgpu::Texture,
@@ -325,48 +392,52 @@ impl State {
         let ceil_bg = make_tex_bg(&ceil_view);
 
         // Toon ramp: 256x1, 3 hard bands (dark / mid / bright)
+        #[cfg(feature = "toon")]
         let ramp_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label:   Some("ramp bgl"),
+            label: Some("ramp bgl"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
-                    binding:    0,
+                    binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type:    wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled:   false,
+                        multisampled: false,
                     },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding:    1,
+                    binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty:         wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                    count:      None,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
                 },
             ],
         });
 
+        #[cfg(feature = "toon")]
         let (toon_ramp, toon_ramp_view) = make_toon_ramp(&device, &queue);
+        #[cfg(feature = "toon")]
         let ramp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label:          Some("ramp sampler"),
+            label: Some("ramp sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter:     wgpu::FilterMode::Nearest,
-            min_filter:     wgpu::FilterMode::Nearest,
-            mipmap_filter:  wgpu::MipmapFilterMode::Nearest,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
+        #[cfg(feature = "toon")]
         let toon_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label:   Some("ramp bg"),
-            layout:  &ramp_bgl,
+            label: Some("ramp bg"),
+            layout: &ramp_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
-                    binding:  0,
+                    binding: 0,
                     resource: wgpu::BindingResource::TextureView(&toon_ramp_view),
                 },
                 wgpu::BindGroupEntry {
-                    binding:  1,
+                    binding: 1,
                     resource: wgpu::BindingResource::Sampler(&ramp_sampler),
                 },
             ],
@@ -388,6 +459,9 @@ impl State {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline layout"),
+            #[cfg(not(feature = "toon"))]
+            bind_group_layouts: &[Some(&camera_bgl), Some(&tex_bgl)],
+            #[cfg(feature = "toon")]
             bind_group_layouts: &[Some(&camera_bgl), Some(&tex_bgl), Some(&ramp_bgl)],
             immediate_size: 0,
         });
@@ -441,7 +515,9 @@ impl State {
             camera_buffer,
             light_buffer,
             camera_bind_group,
+            #[cfg(feature = "toon")]
             _toon_ramp: toon_ramp,
+            #[cfg(feature = "toon")]
             toon_bg,
             _floor_tex: floor_tex,
             _wall_tex: wall_tex,
@@ -542,6 +618,7 @@ impl State {
 
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            #[cfg(feature = "toon")]
             pass.set_bind_group(2, &self.toon_bg, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
@@ -592,41 +669,59 @@ fn make_depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, 
     (tex, view)
 }
 
-fn make_toon_ramp(device: &wgpu::Device, queue: &wgpu::Queue) -> (wgpu::Texture, wgpu::TextureView) {
+#[cfg(feature = "toon")]
+fn make_toon_ramp(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> (wgpu::Texture, wgpu::TextureView) {
     const W: u32 = 256;
     let mut pixels = [0u8; W as usize * 4];
     for i in 0..W as usize {
         let t = i as f32 / 255.0;
-        let v: u8 = if t < 0.25 { 30 } else if t < 0.6 { 140 } else { 255 };
-        pixels[i * 4]     = v;
+        let v: u8 = if t < 0.25 {
+            30
+        } else if t < 0.6 {
+            140
+        } else {
+            255
+        };
+        pixels[i * 4] = v;
         pixels[i * 4 + 1] = v;
         pixels[i * 4 + 2] = v;
         pixels[i * 4 + 3] = 255;
     }
     let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label:           Some("toon ramp"),
-        size:            wgpu::Extent3d { width: W, height: 1, depth_or_array_layers: 1 },
+        label: Some("toon ramp"),
+        size: wgpu::Extent3d {
+            width: W,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
-        sample_count:    1,
-        dimension:       wgpu::TextureDimension::D2,
-        format:          wgpu::TextureFormat::Rgba8Unorm,
-        usage:           wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats:    &[],
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
     });
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
-            texture:   &tex,
+            texture: &tex,
             mip_level: 0,
-            origin:    wgpu::Origin3d::ZERO,
-            aspect:    wgpu::TextureAspect::All,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
         },
         &pixels,
         wgpu::TexelCopyBufferLayout {
-            offset:         0,
-            bytes_per_row:  Some(W * 4),
+            offset: 0,
+            bytes_per_row: Some(W * 4),
             rows_per_image: Some(1),
         },
-        wgpu::Extent3d { width: W, height: 1, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: W,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
     );
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
