@@ -38,19 +38,15 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(false) => {
-                if let Some(s) = &self.state {
-                    let _ = s.window.set_cursor_grab(CursorGrabMode::None);
-                    s.window.set_cursor_visible(true);
-                }
+                let _ = state.window.set_cursor_grab(CursorGrabMode::None);
+                state.window.set_cursor_visible(true);
             }
             WindowEvent::Focused(true) => {
-                if let Some(s) = &self.state {
-                    let _ = s
-                        .window
-                        .set_cursor_grab(CursorGrabMode::Locked)
-                        .or_else(|_| s.window.set_cursor_grab(CursorGrabMode::Confined));
-                    s.window.set_cursor_visible(false);
-                }
+                let _ = state
+                    .window
+                    .set_cursor_grab(CursorGrabMode::Locked)
+                    .or_else(|_| state.window.set_cursor_grab(CursorGrabMode::Confined));
+                state.window.set_cursor_visible(false);
             }
             WindowEvent::Resized(size) => state.resize(size),
             WindowEvent::KeyboardInput {
