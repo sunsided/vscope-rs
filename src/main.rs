@@ -1875,17 +1875,16 @@ impl State {
             multiview_mask: None,
             cache: None,
         });
-        // Display quad: east wall panel (x=6.9, in front of wall at x=7)
-        let wn = [-1.0f32, 0.0, 0.0];
+        // Display quad: south wall (z=-1), slightly inside room, facing +Z toward interior.
+        let wn = [0.0f32, 0.0, 1.0];
         let wc = [1.0f32; 4];
-        // Viewed from west (camera looking +X): screen-right = +Z, so z=-5.5 is screen-left (u=0).
         let warp_display_verts = [
-            scene::Vertex { position: [6.9, 2.5, -5.5], normal: wn, color: wc, uv: [0.0, 0.0] },
-            scene::Vertex { position: [6.9, 0.5, -5.5], normal: wn, color: wc, uv: [0.0, 1.0] },
-            scene::Vertex { position: [6.9, 2.5, -2.5], normal: wn, color: wc, uv: [1.0, 0.0] },
-            scene::Vertex { position: [6.9, 0.5, -5.5], normal: wn, color: wc, uv: [0.0, 1.0] },
-            scene::Vertex { position: [6.9, 0.5, -2.5], normal: wn, color: wc, uv: [1.0, 1.0] },
-            scene::Vertex { position: [6.9, 2.5, -2.5], normal: wn, color: wc, uv: [1.0, 0.0] },
+            scene::Vertex { position: [2.0, 2.5, -1.1], normal: wn, color: wc, uv: [0.0, 0.0] },
+            scene::Vertex { position: [2.0, 0.5, -1.1], normal: wn, color: wc, uv: [0.0, 1.0] },
+            scene::Vertex { position: [5.0, 2.5, -1.1], normal: wn, color: wc, uv: [1.0, 0.0] },
+            scene::Vertex { position: [2.0, 0.5, -1.1], normal: wn, color: wc, uv: [0.0, 1.0] },
+            scene::Vertex { position: [5.0, 0.5, -1.1], normal: wn, color: wc, uv: [1.0, 1.0] },
+            scene::Vertex { position: [5.0, 2.5, -1.1], normal: wn, color: wc, uv: [1.0, 0.0] },
         ];
         let warp_display_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("warp display vb"),
