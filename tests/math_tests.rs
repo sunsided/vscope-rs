@@ -1,6 +1,7 @@
 // Integration tests comparing our math against glam.
 
 use vscope_rs::math::Mat4;
+use vscope_rs::math::Quat;
 use vscope_rs::math::Vec2;
 use vscope_rs::math::Vec3;
 use vscope_rs::math::Vec4;
@@ -238,4 +239,61 @@ fn mat4_rotation_vs_glam() {
     let rz = Mat4::from_rotation_z(angle).to_cols_array_2d();
     let g_rz = glam::Mat4::from_rotation_z(angle).to_cols_array_2d();
     assert!(mat_near(&rz, &g_rz), "rotate_z mismatch");
+}
+
+fn quat_near(a: Quat, bx: f32, by: f32, bz: f32, bw: f32) -> bool {
+    near(a.x, bx) && near(a.y, by) && near(a.z, bz) && near(a.w, bw)
+}
+
+#[test]
+fn quat_identity_normalize() {
+    let id = Quat::IDENTITY;
+    assert_eq!(id.x, 0.0); assert_eq!(id.w, 1.0);
+    let q = Quat::new(1.0, 2.0, 3.0, 4.0);
+    let n = q.normalize();
+    assert!(near(n.length(), 1.0));
+}
+
+#[test]
+fn quat_multiply_vs_glam() {
+    let q1 = Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_4);
+    let q2 = Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_4);
+    let prod = q1 * q2;
+    let g1 = glam::Quat::from_axis_angle(glam::Vec3::Y, std::f32::consts::FRAC_PI_4);
+    let g2 = glam::Quat::from_axis_angle(glam::Vec3::X, std::f32::consts::FRAC_PI_4);
+    let g_prod = g1 * g2;
+    assert!(quat_near(prod, g_prod.x, g_prod.y, g_prod.z, g_prod.w),
+        "quat mul mismatch: {:?} vs {:?}", prod, g_prod);
+}
+
+#[test]
+fn quat_conjugate_inverse() {
+    let q = Quat::from_axis_angle(Vec3::Z, 1.0).normalize();
+    let conj = q.conjugate();
+    let prod = q * conj;
+    assert!(near(prod.x, 0.0) && near(prod.y, 0.0) && near(prod.z, 0.0) && near(prod.w, 1.0));
+    let inv = q.inverse();
+    let id = q * inv;
+    assert!(near(id.w, 1.0));
+}
+
+#[test]
+fn quat_slerp_vs_glam() {
+    let q1 = Quat::from_axis_angle(Vec3::Y, 0.0).normalize();
+    let q2 = Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2).normalize();
+    let mid = q1.slerp(q2, 0.5);
+    let g1 = glam::Quat::from_axis_angle(glam::Vec3::Y, 0.0);
+    let g2 = glam::Quat::from_axis_angle(glam::Vec3::Y, std::f32::consts::FRAC_PI_2);
+    let g_mid = g1.slerp(g2, 0.5);
+    assert!(near(mid.x, g_mid.x) && near(mid.y, g_mid.y) && near(mid.z, g_mid.z) && near(mid.w.abs(), g_mid.w.abs()),
+        "slerp mismatch: {:?} vs {:?}", mid, g_mid);
+}
+
+#[test]
+fn quat_to_mat4_vs_glam() {
+    let q = Quat::from_axis_angle(Vec3::new(1.0, 1.0, 0.0).normalize(), 1.2).normalize();
+    let g_q = glam::Quat::from_axis_angle(glam::Vec3::new(1.0, 1.0, 0.0).normalize(), 1.2);
+    let m = q.to_mat4().to_cols_array_2d();
+    let g_m = glam::Mat4::from_quat(g_q).to_cols_array_2d();
+    assert!(mat_near(&m, &g_m), "quat->mat4 mismatch:\n{:?}\n{:?}", m, g_m);
 }
