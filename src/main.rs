@@ -141,22 +141,20 @@ const SHADER: &str = const_format::concatcp!(
 const SKY_SHADER: &str = r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
 
-struct VertIn  { @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,
-                 @location(2) color: vec4<f32>,     @location(3) uv: vec2<f32> }
-struct VertOut { @builtin(position) clip_pos: vec4<f32>, @location(0) world_y: f32 }
+struct VertIn  { @location(0) position: vec3<f32>, @location(3) uv: vec2<f32> }
+struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
 
 @vertex fn vs_sky(in: VertIn) -> VertOut {
     var out: VertOut;
-    out.clip_pos = camera.view_proj * vec4(in.position, 1.0);
-    out.world_y  = in.position.y;
+    out.clip = camera.view_proj * vec4(in.position, 1.0);
+    out.uv   = in.uv;
     return out;
 }
 @fragment fn fs_sky(in: VertOut) -> @location(0) vec4<f32> {
-    let t       = clamp(in.world_y / 30.0 + 0.4, 0.0, 1.0);
-    let horizon = vec3(0.56, 0.63, 0.70);
-    let zenith  = vec3(0.10, 0.20, 0.48);
-    return vec4(mix(horizon, zenith, t * t), 1.0);
+    return textureSample(tex, smp, in.uv);
 }
 "#;
 
@@ -437,7 +435,8 @@ struct State {
     fire_vb: wgpu::Buffer,
     fire_pipeline: wgpu::RenderPipeline,
     sky_vb: wgpu::Buffer,
-    sky_vertex_count: u32,
+    _skybox_textures: Vec<wgpu::Texture>,
+    skybox_face_bgs: Vec<wgpu::BindGroup>,
     sky_cam_buffer: wgpu::Buffer,
     sky_cam_bg: wgpu::BindGroup,
     sky_pipeline: wgpu::RenderPipeline,
@@ -762,9 +761,8 @@ impl State {
             cache: None,
         });
 
-        // Sky dome
-        let sky_verts = generate_sky_sphere(32, 16, 30.0);
-        let sky_vertex_count = sky_verts.len() as u32;
+        // Skybox: 6-face textured box, camera-centred, no depth write
+        let sky_verts = generate_skybox(30.0);
         let sky_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sky vb"),
             contents: bytemuck::cast_slice(&sky_verts),
@@ -802,9 +800,16 @@ impl State {
         });
         let sky_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sky pl layout"),
-            bind_group_layouts: &[Some(&sky_cam_bgl)],
+            bind_group_layouts: &[Some(&sky_cam_bgl), Some(&tex_bgl)],
             immediate_size: 0,
         });
+        let (skybox_textures, skybox_face_bgs): (Vec<_>, Vec<_>) = (0..6)
+            .map(|face| {
+                let (tex, view) = make_sky_face(&device, &queue, face);
+                let bg = make_tex_bg(&view);
+                (tex, bg)
+            })
+            .unzip();
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky pipeline"),
             layout: Some(&sky_pl_layout),
@@ -1679,7 +1684,8 @@ impl State {
             fire_vb,
             fire_pipeline,
             sky_vb,
-            sky_vertex_count,
+            _skybox_textures: skybox_textures,
+            skybox_face_bgs,
             sky_cam_buffer,
             sky_cam_bg,
             sky_pipeline,
@@ -1904,7 +1910,11 @@ impl State {
             pass.set_pipeline(&self.sky_pipeline);
             pass.set_bind_group(0, &self.sky_cam_bg, &[]);
             pass.set_vertex_buffer(0, self.sky_vb.slice(..));
-            pass.draw(0..self.sky_vertex_count, 0..1);
+            for (i, bg) in self.skybox_face_bgs.iter().enumerate() {
+                pass.set_bind_group(1, bg, &[]);
+                let base = (i * 6) as u32;
+                pass.draw(base..base + 6, 0..1);
+            }
 
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
@@ -2203,42 +2213,80 @@ fn load_dds(
     (tex, view)
 }
 
-fn generate_sky_sphere(edges: usize, rows: usize, radius: f32) -> Vec<scene::Vertex> {
-    use std::f32::consts::PI;
-    let total = rows * 2;
-    let sh = 2.0 * PI / edges as f32;
-    let sv = (PI / 2.0) / rows as f32;
-    let cols = edges + 1;
-    let mut p = vec![[0.0f32; 3]; (total + 1) * cols];
-    for row in 1..total {
-        let av = sv * row as f32 - sv * rows as f32;
-        for e in 0..=edges {
-            let ah = sh * e as f32;
-            p[row * cols + e] = [ah.cos() * av.cos(), av.sin(), ah.sin() * av.cos()];
-        }
-    }
-    for e in 0..=edges {
-        p[e] = [0.0, -1.0, 0.0];
-    }
-    for e in 0..=edges {
-        p[total * cols + e] = [0.0, 1.0, 0.0];
-    }
-
-    let v = |q: [f32; 3]| scene::Vertex {
-        position: [q[0] * radius, q[1] * radius, q[2] * radius],
-        normal: [-q[0], -q[1], -q[2]],
-        color: [1.0; 4],
-        uv: [q[0].asin() / PI + 0.5, -q[1].asin() / PI + 0.5],
+fn generate_skybox(s: f32) -> Vec<scene::Vertex> {
+    let mut verts = Vec::with_capacity(36);
+    let face = |pts: [[f32; 5]; 4], vs: &mut Vec<scene::Vertex>| {
+        let v = |p: [f32; 5]| scene::Vertex {
+            position: [p[0], p[1], p[2]],
+            normal: [0.0; 3],
+            color: [1.0; 4],
+            uv: [p[3], p[4]],
+        };
+        let [v0, v1, v2, v3] = [v(pts[0]), v(pts[1]), v(pts[2]), v(pts[3])];
+        vs.extend_from_slice(&[v0, v1, v2, v2, v1, v3]);
     };
-    let mut verts = Vec::with_capacity(total * edges * 6);
-    for row in 0..total {
-        for e in 0..edges {
-            let (bl, br) = (p[row * cols + e], p[row * cols + e + 1]);
-            let (tl, tr) = (p[(row + 1) * cols + e], p[(row + 1) * cols + e + 1]);
-            verts.extend_from_slice(&[v(tl), v(bl), v(br), v(tl), v(br), v(tr)]);
+    face([[-s,-s, s, 0.0,1.0],[-s, s, s, 0.0,0.0],[ s,-s, s, 1.0,1.0],[ s, s, s, 1.0,0.0]], &mut verts); // Front +Z
+    face([[ s,-s, s, 0.0,1.0],[ s, s, s, 0.0,0.0],[ s,-s,-s, 1.0,1.0],[ s, s,-s, 1.0,0.0]], &mut verts); // Right +X
+    face([[ s,-s,-s, 0.0,1.0],[ s, s,-s, 0.0,0.0],[-s,-s,-s, 1.0,1.0],[-s, s,-s, 1.0,0.0]], &mut verts); // Back  -Z
+    face([[-s,-s,-s, 0.0,1.0],[-s, s,-s, 0.0,0.0],[-s,-s, s, 1.0,1.0],[-s, s, s, 1.0,0.0]], &mut verts); // Left  -X
+    face([[-s, s, s, 0.0,1.0],[-s, s,-s, 0.0,0.0],[ s, s, s, 1.0,1.0],[ s, s,-s, 1.0,0.0]], &mut verts); // Top   +Y
+    face([[-s,-s,-s, 0.0,1.0],[-s,-s, s, 0.0,0.0],[ s,-s,-s, 1.0,1.0],[ s,-s, s, 1.0,0.0]], &mut verts); // Bot   -Y
+    verts
+}
+
+fn make_sky_face(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    face: usize,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    const S: u32 = 64;
+    let mut pixels = vec![0u8; S as usize * S as usize * 4];
+    for y in 0..S as usize {
+        for x in 0..S as usize {
+            let t = y as f32 / (S as f32 - 1.0);
+            let (r, g, b) = match face {
+                4 => (38u8, 89, 204),
+                5 => (25u8, 25, 30),
+                _ => (
+                    (76.0 + (191.0 - 76.0) * t) as u8,
+                    (140.0 + (216.0 - 140.0) * t) as u8,
+                    (229.0 + (242.0 - 229.0) * t) as u8,
+                ),
+            };
+            let i = (y * S as usize + x) * 4;
+            pixels[i] = r;
+            pixels[i + 1] = g;
+            pixels[i + 2] = b;
+            pixels[i + 3] = 255;
         }
     }
-    verts
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("sky face"),
+        size: wgpu::Extent3d { width: S, height: S, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(S * 4),
+            rows_per_image: Some(S),
+        },
+        wgpu::Extent3d { width: S, height: S, depth_or_array_layers: 1 },
+    );
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
 }
 
 fn rect_quad(cx: f32, cy: f32, hw: f32, hh: f32, w: f32, h: f32) -> [Vertex2d; 6] {
