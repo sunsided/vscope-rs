@@ -309,7 +309,7 @@ impl Quat {
 
     /// Spherical quadrangle interpolation (squad): smooth rotation spline.
     ///
-    /// Ported from D3DXQuaternionSquad (reference-2). Combines two slerps:
+    /// Ported from D3DXQuaternionSquad in the original 2002 V-Scope C++ engine. Combines two slerps:
     /// ```text
     /// result = slerp(slerp(q1, q2, t), slerp(a, b, t), 2t(1-t))
     /// ```
@@ -321,7 +321,7 @@ impl Quat {
 
     /// Compute interior control points `(a, b)` for a squad spline segment.
     ///
-    /// Ported from D3DXQuaternionSquadSetup (reference-2). Given four consecutive
+    /// Ported from D3DXQuaternionSquadSetup in the original 2002 V-Scope C++ engine. Given four consecutive
     /// keyframe quaternions `q0`-`q3`, computes the interior tangent control points
     /// for the segment between `q1` and `q2`:
     /// ```text
@@ -341,7 +341,7 @@ impl Quat {
 
     /// Barycentric quaternion interpolation.
     ///
-    /// Ported from D3DXQuaternionBaryCentric (reference-2).
+    /// Ported from D3DXQuaternionBaryCentric in the original 2002 V-Scope C++ engine.
     /// Given triangle vertices `q1`, `q2`, `q3` and barycentric coordinates `f`, `g`:
     /// ```text
     /// result = slerp(slerp(q1, q2, f+g), slerp(q1, q3, f+g), g/(f+g))

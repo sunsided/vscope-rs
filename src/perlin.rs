@@ -1,12 +1,12 @@
 //! Fractal Perlin-noise texture generator - faithful port of PERLINNOISE and
-//! PERLINNOISEEFFECT from *reference-2*.
+//! PERLINNOISEEFFECT from the original 2002 V-Scope C++ engine.
 //!
 //! Produces a 128x128 RGBA8 cloud texture that scrolls over time. The
 //! generation pipeline is: integer hash -> smoothed lattice noise ->
 //! cosine-interpolated noise -> multi-octave fractal sum.
 //!
 //! The `total += total + ...` accumulation in [`get_noise`] is intentional -
-//! it matches the original reference implementation exactly.
+//! it matches the original V-Scope implementation exactly.
 
 /// Texture width in pixels.
 pub const W: usize = 128;
@@ -42,7 +42,7 @@ fn hash2(x: u32, y: u32) -> f32 {
     hash1(x.wrapping_add(y.wrapping_mul(57)))
 }
 
-/// Weighted average of a 3x3 lattice neighbourhood (SmoothedNoise from reference-2).
+/// Weighted average of a 3x3 lattice neighbourhood (SmoothedNoise from the original V-Scope C++ engine).
 ///
 /// Kernel weights:
 /// - corners: 1/16 each (sum 4/16 = 0.25)
@@ -77,7 +77,7 @@ fn cos_interp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// Bilinear cosine-interpolated noise at continuous coordinate `(x, y)`
-/// (InterpolatedNoise from reference-2).
+/// (InterpolatedNoise from the original V-Scope C++ engine).
 ///
 /// Splits each axis into integer lattice index and fractional offset, samples
 /// the four surrounding smoothed lattice values, and blends first along x then
@@ -97,7 +97,7 @@ fn interp_noise(x: f32, y: f32) -> f32 {
     (cos_interp(i1, i2, fy) + 1.0) * 0.5
 }
 
-/// Multi-octave fractal noise sum (GetNoise from reference-2).
+/// Multi-octave fractal noise sum (GetNoise from the original V-Scope C++ engine).
 ///
 /// Iterates from octave `OCTAVES-1` down to 0. Each octave doubles the
 /// spatial frequency and scales amplitude by `PERSISTENCE^i`.
@@ -105,7 +105,7 @@ fn interp_noise(x: f32, y: f32) -> f32 {
 /// The accumulation `total = total + total + interp_noise(...) * amp` is
 /// a faithful copy of the original: it doubles the running total before
 /// adding the new octave rather than using a conventional weighted sum.
-/// This produces a non-standard distribution but matches reference-2 exactly.
+/// This produces a non-standard distribution but matches the original V-Scope C++ engine exactly.
 fn get_noise(x: f32, y: f32) -> f32 {
     let mut total = 0.0f32;
     let mut i = OCTAVES - 1.0;

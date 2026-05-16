@@ -1,7 +1,7 @@
 //! Custom linear-algebra module.
 //!
 //! Provides 2-D, 3-D, and 4-D float vectors, a 4x4 column-major matrix, and
-//! a unit quaternion - all ported from *reference-2*. Designed as a drop-in
+//! a unit quaternion - all ported from the original 2002 V-Scope C++ engine. Designed as a drop-in
 //! replacement for the subset of `glam` previously used by this crate; API
 //! mirrors glam's naming conventions.
 //!

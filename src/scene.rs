@@ -1,5 +1,5 @@
 //! Procedural multi-room scene geometry - faithful port of CreateScene() from
-//! reference-2's scene.h.
+//! the original 2002 V-Scope C++ engine's scene.h.
 //!
 //! Generates a static 906-vertex mesh split into three draw ranges:
 //! - [`FLOOR_RANGE`]: horizontal floor quads (0..255)

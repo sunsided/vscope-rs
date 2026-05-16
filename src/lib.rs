@@ -1,4 +1,4 @@
-//! vscope-rs — a real-time 3D scene renderer ported from *reference-2*.
+//! vscope-rs — a real-time 3D scene renderer ported from the original 2002 V-Scope C++ engine.
 //!
 //! Built on [`wgpu`] for GPU rendering and [`winit`] for windowing. The crate
 //! renders an interior multi-room scene with six dynamic effects:

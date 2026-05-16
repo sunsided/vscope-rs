@@ -435,7 +435,7 @@ impl Mat4 {
         }
     }
 
-    /// Left-handed perspective projection (ported from reference `Projection()`).
+    /// Left-handed perspective projection (ported from the original V-Scope C++ engine's `Projection()`).
     ///
     /// Returns [`Mat4::zero()`] if `sin(fov/2) < 1e-8` (degenerate FOV) or
     /// `|far - near| < 1e-8` (degenerate depth range).

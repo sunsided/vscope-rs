@@ -96,7 +96,7 @@ impl Camera {
     ///
     /// Uses a right-handed look-at view matrix (full translation included) and
     /// a 90° vertical FOV perspective projection with depth range [0.1, 200.0].
-    /// The 90° FOV matches the original "FOV~90°" comment in reference-2.
+    /// The 90° FOV matches the original "FOV~90°" comment in the V-Scope C++ engine.
     pub fn build_uniform(&self, aspect: f32) -> CameraUniform {
         let view = Mat4::look_at_rh(self.position, self.position + self.forward(), Vec3::Y);
         // 90° vertical FOV matches original viewcone comment ("FOV~90°").

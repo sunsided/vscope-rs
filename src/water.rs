@@ -2,7 +2,7 @@
 //!
 //! Simulates shallow-water ripples using the explicit finite-difference
 //! wave equation with damping, ported from `WATEREFFECT::ProcessWater`
-//! (Method 2) in reference-2. Height is stored in two alternating float
+//! (Method 2) in the original 2002 V-Scope C++ engine. Height is stored in two alternating float
 //! buffers; the R8 encoded output drives a texture-distortion shader.
 
 /// Width of the water grid in pixels.
@@ -15,7 +15,7 @@ pub const H: usize = 128;
 ///
 /// Multiplied into the wave equation result each frame. Without damping,
 /// energy accumulates indefinitely. The value `1/1.05` was chosen in
-/// reference-2 to give natural decay while keeping waves visible for
+/// the original V-Scope C++ engine to give natural decay while keeping waves visible for
 /// several seconds.
 const DAMPING: f32 = 1.0 / 1.05;
 
