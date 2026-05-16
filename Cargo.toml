@@ -1,7 +1,13 @@
 [package]
 name = "vscope-rs"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+authors = ["Markus Mayer <widemeadows@gmail.com>"]
+description = "Real-time 3D scene renderer ported from the original 2002 V-Scope C++ engine. Built on wgpu and winit, featuring DOOM-style fire, rippling water, Perlin-noise clouds, billboard particles, a waving flag, and a texture-warp effect."
+repository = "https://github.com/sunsided/vscope-rs"
+keywords = ["wgpu", "winit", "renderer", "3d", "demo"]
+categories = ["graphics", "rendering", "simulation"]
+publish = false
 
 [features]
 toon = []
