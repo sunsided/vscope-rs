@@ -1,5 +1,6 @@
 // Integration tests comparing our math against glam.
 
+use vscope_rs::math::Mat4;
 use vscope_rs::math::Vec2;
 use vscope_rs::math::Vec3;
 use vscope_rs::math::Vec4;
@@ -115,4 +116,126 @@ fn vec4_arithmetic() {
 fn vec4_constants() {
     assert_eq!(Vec4::W.x, 0.0);
     assert_eq!(Vec4::W.w, 1.0);
+}
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 1e-4 }
+fn mat_near(a: &[[f32;4];4], b: &[[f32;4];4]) -> bool {
+    a.iter().zip(b.iter()).all(|(ac, bc)| ac.iter().zip(bc.iter()).all(|(x,y)| near(*x,*y)))
+}
+
+#[test]
+fn mat4_identity_and_from_cols() {
+    let id = Mat4::identity();
+    let arr = id.to_cols_array_2d();
+    assert_eq!(arr[0], [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(arr[3], [0.0, 0.0, 0.0, 1.0]);
+
+    let m = Mat4::from_cols(
+        Vec4::new(1.0, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 3.0, 0.0),
+        Vec4::new(4.0, 5.0, 6.0, 1.0),
+    );
+    assert_eq!(m.x_axis(), Vec4::new(1.0, 0.0, 0.0, 0.0));
+    assert_eq!(m.w_axis(), Vec4::new(4.0, 5.0, 6.0, 1.0));
+    assert_eq!(m.get_location(), Vec3::new(4.0, 5.0, 6.0));
+    assert!(!m.is_identity());
+    assert!(Mat4::identity().is_identity());
+}
+
+#[test]
+fn mat4_multiply_vs_glam() {
+    let a = Mat4::from_cols(
+        Vec4::new(1.0,2.0,3.0,4.0), Vec4::new(5.0,6.0,7.0,8.0),
+        Vec4::new(9.0,10.0,11.0,12.0), Vec4::new(13.0,14.0,15.0,16.0),
+    );
+    let b = Mat4::from_cols(
+        Vec4::new(1.0,0.0,0.0,0.0), Vec4::new(0.0,2.0,0.0,0.0),
+        Vec4::new(0.0,0.0,3.0,0.0), Vec4::new(1.0,1.0,1.0,1.0),
+    );
+    let g_a = glam::Mat4::from_cols(
+        glam::Vec4::new(1.0,2.0,3.0,4.0), glam::Vec4::new(5.0,6.0,7.0,8.0),
+        glam::Vec4::new(9.0,10.0,11.0,12.0), glam::Vec4::new(13.0,14.0,15.0,16.0),
+    );
+    let g_b = glam::Mat4::from_cols(
+        glam::Vec4::new(1.0,0.0,0.0,0.0), glam::Vec4::new(0.0,2.0,0.0,0.0),
+        glam::Vec4::new(0.0,0.0,3.0,0.0), glam::Vec4::new(1.0,1.0,1.0,1.0),
+    );
+    let prod = (a * b).to_cols_array_2d();
+    let g_prod = (g_a * g_b).to_cols_array_2d();
+    assert!(mat_near(&prod, &g_prod), "multiply mismatch:\n{:?}\n{:?}", prod, g_prod);
+}
+
+#[test]
+fn mat4_look_at_rh_vs_glam() {
+    let eye = Vec3::new(1.0, 2.0, 3.0);
+    let center = Vec3::new(0.0, 0.0, 0.0);
+    let up = Vec3::new(0.0, 1.0, 0.0);
+    let m = Mat4::look_at_rh(eye, center, up).to_cols_array_2d();
+    let g = glam::Mat4::look_at_rh(
+        glam::Vec3::new(1.0,2.0,3.0), glam::Vec3::ZERO, glam::Vec3::Y
+    ).to_cols_array_2d();
+    assert!(mat_near(&m, &g), "look_at_rh mismatch:\n{:?}\n{:?}", m, g);
+}
+
+#[test]
+fn mat4_perspective_rh_vs_glam() {
+    let fov = std::f32::consts::FRAC_PI_2;
+    let aspect = 16.0 / 9.0;
+    let m = Mat4::perspective_rh(fov, aspect, 0.1, 200.0).to_cols_array_2d();
+    let g = glam::Mat4::perspective_rh(fov, aspect, 0.1, 200.0).to_cols_array_2d();
+    assert!(mat_near(&m, &g), "perspective_rh mismatch:\n{:?}\n{:?}", m, g);
+}
+
+#[test]
+fn mat4_inverse_vs_glam() {
+    let m = Mat4::from_rows(
+        1.0, 2.0, 0.0, 0.0,
+        0.0, 1.0, 3.0, 0.0,
+        0.0, 0.0, 1.0, 4.0,
+        0.0, 0.0, 0.0, 1.0,
+    );
+    // Same matrix in glam column-major order:
+    // Row-major [1,2,0,0, 0,1,3,0, 0,0,1,4, 0,0,0,1]
+    // -> cols[0]=[1,0,0,0] cols[1]=[2,1,0,0] cols[2]=[0,3,1,0] cols[3]=[0,0,4,1]
+    let g_m = glam::Mat4::from_cols(
+        glam::Vec4::new(1.0,0.0,0.0,0.0),
+        glam::Vec4::new(2.0,1.0,0.0,0.0),
+        glam::Vec4::new(0.0,3.0,1.0,0.0),
+        glam::Vec4::new(0.0,0.0,4.0,1.0),
+    );
+    let inv = m.inverse().unwrap().to_cols_array_2d();
+    let g_inv = g_m.inverse().to_cols_array_2d();
+    assert!(mat_near(&inv, &g_inv), "inverse mismatch:\n{:?}\n{:?}", inv, g_inv);
+}
+
+#[test]
+fn mat4_transpose_vs_glam() {
+    let m = Mat4::from_cols(
+        Vec4::new(1.0,2.0,3.0,4.0), Vec4::new(5.0,6.0,7.0,8.0),
+        Vec4::new(9.0,10.0,11.0,12.0), Vec4::new(13.0,14.0,15.0,16.0),
+    );
+    let g_m = glam::Mat4::from_cols(
+        glam::Vec4::new(1.0,2.0,3.0,4.0), glam::Vec4::new(5.0,6.0,7.0,8.0),
+        glam::Vec4::new(9.0,10.0,11.0,12.0), glam::Vec4::new(13.0,14.0,15.0,16.0),
+    );
+    let t = m.transpose().to_cols_array_2d();
+    let g_t = g_m.transpose().to_cols_array_2d();
+    assert!(mat_near(&t, &g_t));
+}
+
+#[test]
+fn mat4_rotation_vs_glam() {
+    let angle = std::f32::consts::FRAC_PI_4;
+    let rx = Mat4::from_rotation_x(angle).to_cols_array_2d();
+    let g_rx = glam::Mat4::from_rotation_x(angle).to_cols_array_2d();
+    assert!(mat_near(&rx, &g_rx), "rotate_x mismatch");
+
+    let ry = Mat4::from_rotation_y(angle).to_cols_array_2d();
+    let g_ry = glam::Mat4::from_rotation_y(angle).to_cols_array_2d();
+    assert!(mat_near(&ry, &g_ry), "rotate_y mismatch");
+
+    let rz = Mat4::from_rotation_z(angle).to_cols_array_2d();
+    let g_rz = glam::Mat4::from_rotation_z(angle).to_cols_array_2d();
+    assert!(mat_near(&rz, &g_rz), "rotate_z mismatch");
 }
