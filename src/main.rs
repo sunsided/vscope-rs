@@ -1801,7 +1801,11 @@ impl State {
         let warp_textures: [wgpu::Texture; 2] = std::array::from_fn(|_| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("warp tex"),
-                size: wgpu::Extent3d { width: WARP_SIZE, height: WARP_SIZE, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: WARP_SIZE,
+                    height: WARP_SIZE,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -1816,21 +1820,40 @@ impl State {
             .flat_map(|i| {
                 let x = (i % WARP_SIZE as usize) as u32;
                 let y = (i / WARP_SIZE as usize) as u32;
-                [(x * 255 / (WARP_SIZE - 1)) as u8, (y * 255 / (WARP_SIZE - 1)) as u8, 178u8, 255u8]
+                [
+                    (x * 255 / (WARP_SIZE - 1)) as u8,
+                    (y * 255 / (WARP_SIZE - 1)) as u8,
+                    178u8,
+                    255u8,
+                ]
             })
             .collect();
         for tex in &warp_textures {
             queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
                 &warp_init,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(WARP_SIZE * 4), rows_per_image: Some(WARP_SIZE) },
-                wgpu::Extent3d { width: WARP_SIZE, height: WARP_SIZE, depth_or_array_layers: 1 },
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(WARP_SIZE * 4),
+                    rows_per_image: Some(WARP_SIZE),
+                },
+                wgpu::Extent3d {
+                    width: WARP_SIZE,
+                    height: WARP_SIZE,
+                    depth_or_array_layers: 1,
+                },
             );
         }
         let warp_views: [wgpu::TextureView; 2] = std::array::from_fn(|i| {
             warp_textures[i].create_view(&wgpu::TextureViewDescriptor::default())
         });
-        let warp_tex_bgs: [wgpu::BindGroup; 2] = std::array::from_fn(|i| make_tex_bg(&warp_views[i]));
+        let warp_tex_bgs: [wgpu::BindGroup; 2] =
+            std::array::from_fn(|i| make_tex_bg(&warp_views[i]));
         let warp_vb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("warp vb"),
             size: (WARP_VERT_COUNT * std::mem::size_of::<Vertex2d>()) as u64,
@@ -1875,16 +1898,47 @@ impl State {
             multiview_mask: None,
             cache: None,
         });
-        // Display quad: south wall (z=-1), slightly inside room, facing +Z toward interior.
-        let wn = [0.0f32, 0.0, 1.0];
+        // Display quad: south wall (z=-1), slightly inside room, facing -Z into room.
+        // Camera looks +Z to see this wall → camera_right=-X → winding is TL,TR,BL (not TL,BL,TR).
+        let wn = [0.0f32, 0.0, -1.0];
         let wc = [1.0f32; 4];
         let warp_display_verts = [
-            scene::Vertex { position: [2.0, 2.5, -1.1], normal: wn, color: wc, uv: [0.0, 0.0] },
-            scene::Vertex { position: [2.0, 0.5, -1.1], normal: wn, color: wc, uv: [0.0, 1.0] },
-            scene::Vertex { position: [5.0, 2.5, -1.1], normal: wn, color: wc, uv: [1.0, 0.0] },
-            scene::Vertex { position: [2.0, 0.5, -1.1], normal: wn, color: wc, uv: [0.0, 1.0] },
-            scene::Vertex { position: [5.0, 0.5, -1.1], normal: wn, color: wc, uv: [1.0, 1.0] },
-            scene::Vertex { position: [5.0, 2.5, -1.1], normal: wn, color: wc, uv: [1.0, 0.0] },
+            scene::Vertex {
+                position: [2.0, 2.5, -1.1],
+                normal: wn,
+                color: wc,
+                uv: [0.0, 0.0],
+            },
+            scene::Vertex {
+                position: [5.0, 2.5, -1.1],
+                normal: wn,
+                color: wc,
+                uv: [1.0, 0.0],
+            },
+            scene::Vertex {
+                position: [2.0, 0.5, -1.1],
+                normal: wn,
+                color: wc,
+                uv: [0.0, 1.0],
+            },
+            scene::Vertex {
+                position: [5.0, 2.5, -1.1],
+                normal: wn,
+                color: wc,
+                uv: [1.0, 0.0],
+            },
+            scene::Vertex {
+                position: [5.0, 0.5, -1.1],
+                normal: wn,
+                color: wc,
+                uv: [1.0, 1.0],
+            },
+            scene::Vertex {
+                position: [2.0, 0.5, -1.1],
+                normal: wn,
+                color: wc,
+                uv: [0.0, 1.0],
+            },
         ];
         let warp_display_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("warp display vb"),
@@ -2139,7 +2193,8 @@ impl State {
         // Warp render-to-texture pass
         {
             let warp_grid = make_warp_grid(&mut self.warp_rng);
-            self.queue.write_buffer(&self.warp_vb, 0, bytemuck::cast_slice(&warp_grid));
+            self.queue
+                .write_buffer(&self.warp_vb, 0, bytemuck::cast_slice(&warp_grid));
             let dst = 1 - self.warp_active;
             let mut warp_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("warp pass"),
@@ -2777,10 +2832,10 @@ fn make_warp_grid(rng: &mut u32) -> Vec<Vertex2d> {
         for x in 0..G {
             let px = (x as f32 / (G - 1) as f32) * 2.0 - 1.0;
             let py = ((G - 1 - y) as f32 / (G - 1) as f32) * 2.0 - 1.0;
-            let tu = x as f32 / (G - 1) as f32
-                + xwrand(rng, -75, 11) as f32 / 50.0 / G as f32 * 2.0;
-            let tv = y as f32 / (G - 1) as f32
-                + xwrand(rng, -75, 11) as f32 / 50.0 / G as f32 * 2.0;
+            let tu =
+                x as f32 / (G - 1) as f32 + xwrand(rng, -75, 11) as f32 / 50.0 / G as f32 * 2.0;
+            let tv =
+                y as f32 / (G - 1) as f32 + xwrand(rng, -75, 11) as f32 / 50.0 / G as f32 * 2.0;
             grid[y * G + x] = [px, py, tu, tv];
         }
     }
@@ -2793,7 +2848,10 @@ fn make_warp_grid(rng: &mut u32) -> Vec<Vertex2d> {
                 grid[(y + 1) * G + x],
                 grid[(y + 1) * G + x + 1],
             ];
-            let v = |p: [f32; 4]| Vertex2d { pos: [p[0], p[1]], uv: [p[2], p[3]] };
+            let v = |p: [f32; 4]| Vertex2d {
+                pos: [p[0], p[1]],
+                uv: [p[2], p[3]],
+            };
             verts.extend_from_slice(&[v(p00), v(p01), v(p10), v(p01), v(p11), v(p10)]);
         }
     }
