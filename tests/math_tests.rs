@@ -2,6 +2,7 @@
 
 use vscope_rs::math::Vec2;
 use vscope_rs::math::Vec3;
+use vscope_rs::math::Vec4;
 
 #[test]
 fn vec2_arithmetic() {
@@ -98,4 +99,20 @@ fn vec3_catmull_rom() {
     let result = Vec3::catmull_rom(p0, p1, p2, p3, 0.5);
     // On a straight line, catmull_rom at t=0.5 should be midpoint of p1..p2
     assert!((result.x - 0.5).abs() < 1e-5);
+}
+
+#[test]
+fn vec4_arithmetic() {
+    let a = Vec4::new(1.0, 2.0, 3.0, 4.0);
+    let b = Vec4::new(5.0, 6.0, 7.0, 8.0);
+    let sum = a + b;
+    assert_eq!(sum.x, 6.0); assert_eq!(sum.w, 12.0);
+    assert_eq!((a * 2.0).z, 6.0);
+    assert_eq!((-a).y, -2.0);
+}
+
+#[test]
+fn vec4_constants() {
+    assert_eq!(Vec4::W.x, 0.0);
+    assert_eq!(Vec4::W.w, 1.0);
 }
