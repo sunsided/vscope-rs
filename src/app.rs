@@ -9,7 +9,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
-use crate::renderer::{State, BUILD};
+use crate::renderer::{BUILD, State};
 
 /// Top-level application state implementing winit's `ApplicationHandler` trait.
 ///
@@ -109,9 +109,9 @@ impl ApplicationHandler for App {
 
     /// Translate raw mouse motion into camera yaw and pitch deltas.
     ///
-    /// Sensitivity: 0.002 rad/pixel (about 160 pixels of horizontal movement
-    /// rotates the view 90°). Pitch is clamped to +-89.9° after accumulation
-    /// to prevent the camera from flipping at the poles.
+    /// Sensitivity: 0.002 rad/pixel (about 785 pixels of horizontal movement
+    /// rotates the view 90°). Pitch is clamped to ±89.1° (`FRAC_PI_2 * 0.99`)
+    /// after accumulation to prevent the camera from flipping at the poles.
     /// Only `DeviceEvent::MouseMotion` is handled; all other device events are ignored.
     fn device_event(
         &mut self,

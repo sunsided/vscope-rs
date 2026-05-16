@@ -328,8 +328,7 @@ impl Mat4 {
     ///
     /// ```
     /// use vscope_rs::math::{Mat4, Vec3};
-    /// // Camera at origin looking at +Z has the identity as its view matrix
-    /// // (ignoring the specific convention - just check it doesn't panic).
+    /// // Verify the call compiles and runs without panicking.
     /// let _ = Mat4::look_at_rh(Vec3::ZERO, Vec3::Z, Vec3::Y);
     /// ```
     pub fn look_at_rh(eye: Vec3, center: Vec3, up: Vec3) -> Self {

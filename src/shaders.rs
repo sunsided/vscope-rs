@@ -1,7 +1,8 @@
 //! WGSL shader source strings as `&'static str` constants.
 //!
-//! Each constant holds a complete WGSL shader passed to `wgpu::Device::create_shader_module`
-//! at startup. The naming convention mirrors the effect each shader drives.
+//! Most constants hold a complete WGSL shader passed to `wgpu::Device::create_shader_module`
+//! at startup; [`SHADER_COMMON`] is a shared prefix concatenated into [`SHADER`] at compile time.
+//! The naming convention mirrors the effect each shader drives.
 //!
 //! | Constant | Effect |
 //! |---|---|
@@ -369,7 +370,7 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 /// WGSL shader for the texture-warp ping-pong effect.
 ///
 /// Fullscreen (NDC) 2-D quad. Reads the previous warp frame via jittered UV
-/// coordinates (set by [`make_warp_grid`]) to produce a shimmering distortion.
+/// coordinates (set by `make_warp_grid`) to produce a shimmering distortion.
 /// The result is written to the other ping-pong texture for the next frame.
 pub const WARP_SHADER: &str =
     // language=glsl

@@ -23,8 +23,8 @@ const OCTAVES: f32 = 4.0;
 /// Uses the classic Perlin integer hash from Numerical Recipes:
 /// 1. Left-rotate by 13 and XOR back: `n = (n << 13) ^ n`
 /// 2. Polynomial mix: `n * (n*n * 15731 + 789221) + 1376312589`
-/// 3. Mask to 31 bits (drop sign) and scale by `1.0 / 2^30`
-/// 4. Map `[0, 1]` to `[-1, 1]` via `1.0 - v`
+/// 3. Mask to 31 bits (drop sign) and scale by `1.0 / 2^30`, giving `v` in `[0, ~2)`
+/// 4. Return `1.0 - v`, mapping to approximately `(-1, 1]`
 fn hash1(n: u32) -> f32 {
     let n = n.wrapping_shl(13) ^ n;
     let v = n
@@ -36,8 +36,9 @@ fn hash1(n: u32) -> f32 {
 
 /// 2-D hash: combines x and y into a single hash value via `hash1(x + y*57)`.
 ///
-/// The multiplier 57 is a prime chosen to decorrelate the x and y axes -
-/// small enough to avoid 32-bit overflow aliasing at typical noise coordinates.
+/// The multiplier 57 (= 3 × 19, not prime) is taken directly from the original
+/// V-Scope C++ engine to decorrelate the x and y axes while staying small
+/// enough to avoid 32-bit overflow aliasing at typical noise coordinates.
 fn hash2(x: u32, y: u32) -> f32 {
     hash1(x.wrapping_add(y.wrapping_mul(57)))
 }

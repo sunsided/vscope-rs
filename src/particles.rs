@@ -218,8 +218,10 @@ impl Particles {
 
     /// Writes camera-aligned billboard quads for all live particles into `buf`.
     ///
-    /// `cam_right` and `cam_up` are world-space unit vectors extracted from the
-    /// view matrix. Each particle produces two triangles (6 vertices) forming a
+    /// `cam_right` is the camera's right vector (from the view matrix);
+    /// `cam_up` is a fixed world-up vector `[0, 1, 0]` (not the camera's up axis),
+    /// so billboards are yaw-aligned rather than fully camera-facing.
+    /// Each particle produces two triangles (6 vertices) forming a
     /// quad centred on `p.pos` and scaled by `p.size`:
     ///
     /// ```text

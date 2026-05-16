@@ -24,7 +24,8 @@ const DAMPING: f32 = 1.0 / 1.05;
 /// Heights in `buf_active` span a range much larger than [0, 1], so this
 /// maps them into [0, 1] for the texture:
 /// `pixel = clamp(h / ENCODE_SCALE + 0.5, 0, 1)`.
-/// The `0.5` bias encodes the neutral height (zero displacement) as byte 128 (mid-grey).
+/// The `0.5` bias encodes the neutral height (zero displacement) as byte 127 (mid-grey;
+/// `(0.5 * 255.0) as u8` truncates to 127).
 const ENCODE_SCALE: f32 = 400.0;
 
 /// Water ripple simulation state.

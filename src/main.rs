@@ -25,7 +25,8 @@ use winit::event_loop::EventLoop;
 ///
 /// # Panics
 ///
-/// Panics if `winit` cannot create an event loop (platform-specific failure).
+/// Panics if `winit` cannot create an event loop, or if running the application
+/// returns an error (both are platform-specific failures).
 fn main() {
     env_logger::init();
     let event_loop = EventLoop::new().unwrap();

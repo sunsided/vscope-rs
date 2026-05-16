@@ -5,14 +5,16 @@
 //! [`State::new`] initialises everything; [`State::render`] is called every frame.
 //!
 //! Effect render order each frame:
-//! 1. Sky (skybox or hemisphere dome)
-//! 2. Scene geometry (floor, walls, ceiling) with per-pixel lighting
-//! 3. Fire panel
-//! 4. Water pool
-//! 5. Perlin-noise cloud overlay
-//! 6. Billboard particle fountain
-//! 7. Waving flag
-//! 8. 2-D HUD (logo, compass ring, compass arrow)
+//! 1. Warp render-to-texture pre-pass (offscreen ping-pong)
+//! 2. Sky (skybox or hemisphere dome)
+//! 3. Scene geometry (floor, walls, ceiling) with per-pixel lighting
+//! 4. Perlin-noise cloud overlay
+//! 5. Water pool
+//! 6. Waving flag
+//! 7. Fire panel
+//! 8. Billboard particle fountain
+//! 9. Warp display (fullscreen quad)
+//! 10. 2-D HUD (compass ring, compass arrow, logo)
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -144,7 +146,7 @@ pub struct State {
     pub camera: Camera,
     /// DOOM-style fire simulation state.
     fire: fire::Fire,
-    /// GPU texture uploaded from [`fire::Fire::pixels`] each frame (`Rgba8Unorm`).
+    /// GPU texture uploaded from [`fire::Fire::rgba`] each frame (`Rgba8Unorm`).
     fire_tex: wgpu::Texture,
     /// Bind group containing the fire texture and sampler.
     fire_bg: wgpu::BindGroup,
@@ -1810,11 +1812,11 @@ impl State {
     /// 1. Compute `dt` from [`last_update`](State::last_update).
     /// 2. Update the camera via keyboard input.
     /// 3. Upload camera, light, and flag uniforms.
-    /// 4. Tick [`fire::Fire`], [`water::Water`], [`perlin::PerlinNoise`], and [`particles::Particles`].
-    /// 5. Upload updated simulation textures and particle vertices to the GPU.
-    /// 6. Build a wgpu command encoder and record all render passes in order.
-    /// 7. Submit the command encoder; present the swapchain frame.
-    /// 8. Emit FPS to stdout once per second.
+    /// 4. Tick simulations and upload textures/vertices: [`water::Water`],
+    ///    [`perlin::PerlinNoise`], [`particles::Particles`], [`fire::Fire`].
+    /// 5. Build a wgpu command encoder and record all render passes in order.
+    /// 6. Submit the command encoder; present the swapchain frame.
+    /// 7. Emit FPS to stdout once per 50 frames.
     pub fn render(&mut self, keys: &HashSet<KeyCode>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_update).as_secs_f32().min(0.1);
