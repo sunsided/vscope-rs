@@ -1,6 +1,7 @@
 mod camera;
 mod fire;
 mod particles;
+mod perlin;
 mod scene;
 mod water;
 
@@ -288,6 +289,26 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f3
 }
 "#;
 
+const PERLIN_SHADER: &str = r#"
+struct Camera { view_proj: mat4x4<f32> }
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var smp: sampler;
+
+struct VertIn  { @location(0) position: vec3<f32>, @location(3) uv: vec2<f32> }
+struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
+
+@vertex fn vs_perlin(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip = camera.view_proj * vec4(in.position, 1.0);
+    out.uv   = in.uv;
+    return out;
+}
+@fragment fn fs_perlin(in: VertOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, smp, in.uv);
+}
+"#;
+
 fn main() {
     env_logger::init();
     let event_loop = EventLoop::new().unwrap();
@@ -444,6 +465,12 @@ struct State {
     water_floor_bg: wgpu::BindGroup,
     water_vb: wgpu::Buffer,
     water_pipeline: wgpu::RenderPipeline,
+    perlin: perlin::PerlinNoise,
+    perlin_tex: wgpu::Texture,
+    perlin_cam_bg: wgpu::BindGroup,
+    perlin_tex_bg: wgpu::BindGroup,
+    perlin_vb: wgpu::Buffer,
+    perlin_pipeline: wgpu::RenderPipeline,
     particles: particles::Particles,
     _particle_tex: wgpu::Texture,
     particle_cam_bg: wgpu::BindGroup,
@@ -1394,6 +1421,106 @@ impl State {
             cache: None,
         });
 
+        // Perlin noise effect: animated cloud texture on Room 1 ceiling
+        let perlin = perlin::PerlinNoise::new();
+        let perlin_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("perlin"),
+            size: wgpu::Extent3d {
+                width: perlin::W as u32,
+                height: perlin::H as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let perlin_tex_view = perlin_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let perlin_cam_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("perlin cam bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let perlin_cam_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("perlin cam bg"),
+            layout: &perlin_cam_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+        let perlin_tex_bg = make_tex_bg(&perlin_tex_view);
+        // Ceiling quad at y=2.99, x=0.5..6.5, z=-1.5..-7.5. Normal -Y (CCW from below).
+        let pn = [0.0f32, -1.0, 0.0];
+        let pc = [1.0f32; 4];
+        let perlin_verts = [
+            scene::Vertex { position: [0.5, 2.99, -1.5], normal: pn, color: pc, uv: [0.0, 0.0] },
+            scene::Vertex { position: [0.5, 2.99, -7.5], normal: pn, color: pc, uv: [0.0, 1.0] },
+            scene::Vertex { position: [6.5, 2.99, -1.5], normal: pn, color: pc, uv: [1.0, 0.0] },
+            scene::Vertex { position: [0.5, 2.99, -7.5], normal: pn, color: pc, uv: [0.0, 1.0] },
+            scene::Vertex { position: [6.5, 2.99, -7.5], normal: pn, color: pc, uv: [1.0, 1.0] },
+            scene::Vertex { position: [6.5, 2.99, -1.5], normal: pn, color: pc, uv: [1.0, 0.0] },
+        ];
+        let perlin_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("perlin vb"),
+            contents: bytemuck::cast_slice(&perlin_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let perlin_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("perlin shader"),
+            source: wgpu::ShaderSource::Wgsl(PERLIN_SHADER.into()),
+        });
+        let perlin_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("perlin pl layout"),
+            bind_group_layouts: &[Some(&perlin_cam_bgl), Some(&tex_bgl)],
+            immediate_size: 0,
+        });
+        let perlin_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("perlin pipeline"),
+            layout: Some(&perlin_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &perlin_shader,
+                entry_point: Some("vs_perlin"),
+                compilation_options: Default::default(),
+                buffers: &[scene::Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &perlin_shader,
+                entry_point: Some("fs_perlin"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Particle system: sparks above the fire
         let particles = particles::Particles::new([3.5, 2.0, -7.5]);
         let (particle_tex, particle_tex_view) = make_particle_sprite(&device, &queue);
@@ -1573,6 +1700,12 @@ impl State {
             flag_vb,
             flag_pipeline,
             start_time: Instant::now(),
+            perlin,
+            perlin_tex,
+            perlin_cam_bg,
+            perlin_tex_bg,
+            perlin_vb,
+            perlin_pipeline,
             water,
             water_tex,
             water_cam_bg,
@@ -1657,6 +1790,27 @@ impl State {
             wgpu::Extent3d {
                 width: water::W as u32,
                 height: water::H as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        self.perlin.update(dt);
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.perlin_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.perlin.pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(perlin::W as u32 * 4),
+                rows_per_image: Some(perlin::H as u32),
+            },
+            wgpu::Extent3d {
+                width: perlin::W as u32,
+                height: perlin::H as u32,
                 depth_or_array_layers: 1,
             },
         );
@@ -1766,6 +1920,12 @@ impl State {
 
             pass.set_bind_group(1, &self.ceil_bg, &[]);
             pass.draw(scene::CEILING_RANGE, 0..1);
+
+            pass.set_pipeline(&self.perlin_pipeline);
+            pass.set_bind_group(0, &self.perlin_cam_bg, &[]);
+            pass.set_bind_group(1, &self.perlin_tex_bg, &[]);
+            pass.set_vertex_buffer(0, self.perlin_vb.slice(..));
+            pass.draw(0..6, 0..1);
 
             pass.set_pipeline(&self.water_pipeline);
             pass.set_bind_group(0, &self.water_cam_bg, &[]);
