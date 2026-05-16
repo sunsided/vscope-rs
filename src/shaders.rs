@@ -1,4 +1,35 @@
-pub const SHADER_COMMON: &str = r#"
+//! WGSL shader source strings as `&'static str` constants.
+//!
+//! Most constants hold a complete WGSL shader passed to `wgpu::Device::create_shader_module`
+//! at startup; [`SHADER_COMMON`] is a shared prefix concatenated into [`SHADER`] at compile time.
+//! The naming convention mirrors the effect each shader drives.
+//!
+//! | Constant | Effect |
+//! |---|---|
+//! | [`SHADER_COMMON`] | Shared vertex shader definitions for the scene |
+//! | [`SHADER`] | Scene fragment shader (Phong or toon, feature-gated) |
+//! | [`SKY_SHADER`] | Skybox face shader |
+//! | [`SKY_DOME_SHADER`] | Hemisphere sky dome shader |
+//! | [`COMPASS_SHADER`] | Compass ring, compass arrow, and logo HUD shader |
+//! | [`FIRE_SHADER`] | DOOM-fire panel shader |
+//! | [`WATER_SHADER`] | Rippling water pool shader |
+//! | [`FLAG_SHADER`] | Waving flag shader |
+//! | [`PARTICLE_SHADER`] | Billboard particle fountain shader |
+//! | [`PERLIN_SHADER`] | Perlin-noise cloud overlay shader |
+//! | [`WARP_SHADER`] | Texture-warp ping-pong shader |
+
+/// Shared WGSL declarations prepended to [`SHADER`].
+///
+/// Defines:
+/// - `Camera` uniform (binding 0): `view_proj` matrix
+/// - `Light` uniform (binding 1): position, range, diffuse, ambient
+/// - Texture (`tex`) and sampler (`smp`) at group 1, bindings 0/1
+/// - `VertIn` input struct (positions, normal, color, uv)
+/// - `VertOut` interpolated struct (clip position, color, world_pos, normal, uv)
+/// - `vs_main` vertex shader: transforms position to clip space, passes through attributes
+pub const SHADER_COMMON: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 struct Light {
     position: vec3<f32>,
@@ -36,9 +67,16 @@ struct VertOut {
 }
 "#;
 
+/// Scene fragment shader: Phong-style point-light shading (default, no `toon` feature).
+///
+/// Concatenates [`SHADER_COMMON`] with a fragment shader that computes:
+/// 1. Distance attenuation: `1 - clamp(dist / range, 0, 1)`
+/// 2. Lambertian term: `max(dot(N, L), 0)`
+/// 3. Final color: `tex_col.rgb * vertex_col.rgb * (ambient + diffuse * N·L * atten)`
 #[cfg(not(feature = "toon"))]
 pub const SHADER: &str = const_format::concatcp!(
     SHADER_COMMON,
+    // language=glsl
     r#"
 @fragment fn fs_main(in: VertOut) -> @location(0) vec4<f32> {
     let to_light = light.position - in.world_pos;
@@ -52,9 +90,15 @@ pub const SHADER: &str = const_format::concatcp!(
 "#
 );
 
+/// Scene fragment shader: toon-shading variant (enabled by `toon` feature flag).
+///
+/// Concatenates [`SHADER_COMMON`] with a fragment shader that samples a 1-D
+/// ramp texture (group 2) at the N·L value to produce discrete shading bands.
+/// Adds `ramp_tex`/`ramp_smp` at group 2, bindings 0/1.
 #[cfg(feature = "toon")]
 pub const SHADER: &str = const_format::concatcp!(
     SHADER_COMMON,
+    // language=glsl
     r#"
 @group(2) @binding(0) var ramp_tex: texture_2d<f32>;
 @group(2) @binding(1) var ramp_smp: sampler;
@@ -70,7 +114,15 @@ pub const SHADER: &str = const_format::concatcp!(
 "#
 );
 
-pub const SKY_SHADER: &str = r#"
+/// WGSL shader for individual skybox faces.
+///
+/// Bindings: `Camera` at group 0 binding 0; face texture+sampler at group 1.
+/// Vertex shader transforms position with a rotation-only view matrix (no
+/// translation, so the sky never moves with the camera).
+/// Fragment shader: straight texture sample.
+pub const SKY_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -90,7 +142,14 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 }
 "#;
 
-pub const SKY_DOME_SHADER: &str = r#"
+/// WGSL shader for the procedural hemisphere sky dome.
+///
+/// No texture - color is computed analytically in the fragment shader.
+/// Passes world-space Y to the fragment stage; fragment maps Y to `[0, 1]`
+/// over the range `[0, 30]` and lerps from horizon grey-blue to zenith blue.
+pub const SKY_DOME_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -109,7 +168,15 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) world_y: f32 }
 }
 "#;
 
-pub const COMPASS_SHADER: &str = r#"
+/// WGSL shader for the compass HUD (ring, arrow) and logo overlay.
+///
+/// Simple 2-D textured quad shader with no camera transform (NDC input).
+/// Exposes two fragment entry points:
+/// - `fs_compass`: straight texture sample (used for compass ring and arrow)
+/// - `fs_logo`: texture sample with alpha scaled to `192/255` (semi-transparent logo)
+pub const COMPASS_SHADER: &str =
+    // language=glsl
+    r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 
@@ -131,7 +198,14 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 }
 "#;
 
-pub const FIRE_SHADER: &str = r#"
+/// WGSL shader for the DOOM-style fire panel.
+///
+/// Textured world-space quad; the fire texture is uploaded from CPU each frame.
+/// Fragment shader: straight texture sample (color mapping done on the CPU side
+/// in [`fire::Fire::palette`]).
+pub const FIRE_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -158,7 +232,19 @@ struct VertOut {
 }
 "#;
 
-pub const WATER_SHADER: &str = r#"
+/// WGSL shader for the rippling water pool.
+///
+/// Uses two textures:
+/// - `height_tex` (group 1): greyscale height map updated each frame
+/// - `floor_tex` (group 2): static floor texture refracted by the water surface
+///
+/// Fragment shader computes finite-difference gradients from adjacent height
+/// samples (offset 1/128), scales by 3.0 to get a UV displacement, then samples
+/// the floor texture at the displaced coordinate. Applies a blue tint
+/// `(0.65, 0.82, 1.0)` and 78% opacity.
+pub const WATER_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var height_tex: texture_2d<f32>;
@@ -187,7 +273,16 @@ struct VertOut { @builtin(position) clip_pos: vec4<f32>, @location(0) uv: vec2<f
 }
 "#;
 
-pub const FLAG_SHADER: &str = r#"
+/// WGSL shader for the waving flag.
+///
+/// Bindings: `FlagUniform` at group 0 (view_proj + time); flag texture+sampler at group 1.
+///
+/// Fragment shader applies a 2-D UV warp driven by `u.time` to simulate waving:
+/// - `dx = sin((uv.y * 128 + time*100) * TAU/128) * (10/128)`
+/// - `dy = sin((uv.x * 128 + time*100) * TAU/128) * (20/128)`
+pub const FLAG_SHADER: &str =
+    // language=glsl
+    r#"
 struct FlagUniform {
     view_proj: mat4x4<f32>,
     time: f32,
@@ -216,7 +311,14 @@ const TAU: f32 = 6.28318530;
 }
 "#;
 
-pub const PARTICLE_SHADER: &str = r#"
+/// WGSL shader for billboard particle sprites.
+///
+/// Each vertex carries position (world-space billboard corner), RGBA color,
+/// and UV. Fragment shader multiplies vertex alpha by the sprite texture alpha
+/// so the Gaussian-blob sprite shape controls the fade-out at particle edges.
+pub const PARTICLE_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -238,7 +340,14 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f3
 }
 "#;
 
-pub const PERLIN_SHADER: &str = r#"
+/// WGSL shader for the Perlin-noise cloud overlay.
+///
+/// Simple textured world-space quad; the noise texture is regenerated and
+/// uploaded from CPU each frame. Fragment shader: straight texture sample
+/// (the blue tint and alpha are baked into the CPU-generated pixel data).
+pub const PERLIN_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -258,7 +367,14 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 }
 "#;
 
-pub const WARP_SHADER: &str = r#"
+/// WGSL shader for the texture-warp ping-pong effect.
+///
+/// Fullscreen (NDC) 2-D quad. Reads the previous warp frame via jittered UV
+/// coordinates (set by `make_warp_grid`) to produce a shimmering distortion.
+/// The result is written to the other ping-pong texture for the next frame.
+pub const WARP_SHADER: &str =
+    // language=glsl
+    r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 

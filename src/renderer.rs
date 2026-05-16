@@ -1,3 +1,21 @@
+//! wgpu GPU state and render loop for vscope-rs.
+//!
+//! [`State`] owns all wgpu resources (device, queue, pipelines, buffers,
+//! textures, bind groups) and the simulation state for all six dynamic effects.
+//! [`State::new`] initialises everything; [`State::render`] is called every frame.
+//!
+//! Effect render order each frame:
+//! 1. Warp render-to-texture pre-pass (offscreen ping-pong)
+//! 2. Sky (skybox or hemisphere dome)
+//! 3. Scene geometry (floor, walls, ceiling) with per-pixel lighting
+//! 4. Perlin-noise cloud overlay
+//! 5. Water pool
+//! 6. Waving flag
+//! 7. Fire panel
+//! 8. Billboard particle fountain
+//! 9. Warp display (fullscreen quad)
+//! 10. 2-D HUD (compass ring, compass arrow, logo)
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,33 +27,47 @@ use winit::window::Window;
 use crate::camera::{self, Camera};
 use crate::{fire, particles, perlin, scene, shaders, water};
 
+/// Build identifier injected at compile time by the `BUILD_NUMBER` environment variable.
 pub const BUILD: &str = env!("BUILD_NUMBER");
 
+/// GPU uniform for a single point light - matched by binding 1 in the scene shader.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct LightUniform {
+    /// World-space position of the light.
     position: [f32; 3],
+    /// Attenuation radius in world units.
     range: f32,
+    /// Diffuse (direct) light color and intensity.
     diffuse: [f32; 4],
+    /// Ambient (indirect) light color and intensity.
     ambient: [f32; 4],
 }
 
+/// GPU uniform for the waving flag effect.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct FlagUniform {
+    /// Combined view-projection matrix (column-major).
     view_proj: [[f32; 4]; 4],
+    /// Elapsed seconds since app start; drives the wave animation.
     time: f32,
+    /// Padding to satisfy `std140` 16-byte alignment.
     _pad: [f32; 3],
 }
 
+/// Screen-space vertex for 2-D HUD and fullscreen-quad effects.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex2d {
+    /// NDC position `[x, y]` in `[-1, 1]`.
     pos: [f32; 2],
+    /// Texture coordinate `[u, v]`.
     uv: [f32; 2],
 }
 
 impl Vertex2d {
+    /// Returns the wgpu vertex buffer layout descriptor for [`Vertex2d`].
     fn layout() -> wgpu::VertexBufferLayout<'static> {
         use std::mem::size_of;
         wgpu::VertexBufferLayout {
@@ -57,100 +89,202 @@ impl Vertex2d {
     }
 }
 
+/// Grid resolution for the texture-warp effect (WARP_G x WARP_G vertices).
 const WARP_G: usize = 50;
+/// Total vertex count for the warp grid mesh: `(WARP_G-1)^2 * 6`.
 const WARP_VERT_COUNT: usize = (WARP_G - 1) * (WARP_G - 1) * 6;
 
+/// All GPU state and per-frame simulation data.
+///
+/// Constructed once by [`State::new`] and driven frame-by-frame by
+/// [`State::render`]. Fields prefixed with `_` are kept alive for their
+/// GPU allocation lifetime (dropped fields would release GPU memory).
 pub struct State {
+    /// Shared window handle (also stored so the render loop can call `request_redraw`).
     pub window: Arc<Window>,
+    /// wgpu surface bound to the window.
     surface: wgpu::Surface<'static>,
+    /// Logical GPU device.
     device: wgpu::Device,
+    /// GPU command queue.
     queue: wgpu::Queue,
+    /// Surface configuration (size, format, present mode).
     config: wgpu::SurfaceConfiguration,
+    /// Depth buffer texture (`Depth32Float`).
     depth_texture: wgpu::Texture,
+    /// View into [`depth_texture`](State::depth_texture).
     depth_view: wgpu::TextureView,
+    /// Main scene render pipeline (lighting + texturing).
     pipeline: wgpu::RenderPipeline,
+    /// Static scene geometry vertex buffer (906 vertices from [`scene::generate_scene`]).
     vertex_buffer: wgpu::Buffer,
+    /// Camera uniform buffer (view-projection matrix + eye position).
     camera_buffer: wgpu::Buffer,
+    /// Point-light uniform buffer.
     light_buffer: wgpu::Buffer,
+    /// Bind group for `camera_buffer` (binding 0) and `light_buffer` (binding 1).
     camera_bind_group: wgpu::BindGroup,
+    /// Toon-shading ramp texture (kept alive; used by `toon_bg`).
     #[cfg(feature = "toon")]
     _toon_ramp: wgpu::Texture,
+    /// Bind group containing the toon ramp texture and sampler.
     #[cfg(feature = "toon")]
     toon_bg: wgpu::BindGroup,
+    /// Floor texture (kept alive; used by `floor_bg`).
     _floor_tex: wgpu::Texture,
+    /// Wall texture (kept alive; used by `wall_bg`).
     _wall_tex: wgpu::Texture,
+    /// Ceiling texture (kept alive; used by `ceil_bg`).
     _ceil_tex: wgpu::Texture,
+    /// Bind group containing the floor texture and sampler.
     floor_bg: wgpu::BindGroup,
+    /// Bind group containing the wall texture and sampler.
     wall_bg: wgpu::BindGroup,
+    /// Bind group containing the ceiling texture and sampler.
     ceil_bg: wgpu::BindGroup,
+    /// First-person camera position and orientation.
     pub camera: Camera,
+    /// DOOM-style fire simulation state.
     fire: fire::Fire,
+    /// GPU texture uploaded from [`fire::Fire::rgba`] each frame (`Rgba8Unorm`).
     fire_tex: wgpu::Texture,
+    /// Bind group containing the fire texture and sampler.
     fire_bg: wgpu::BindGroup,
+    /// Bind group for the fire effect's camera uniform.
     fire_cam_bg: wgpu::BindGroup,
+    /// Vertex buffer for the fire quad (two triangles).
     fire_vb: wgpu::Buffer,
+    /// Fire effect render pipeline.
     fire_pipeline: wgpu::RenderPipeline,
+    /// Skybox geometry vertex buffer (6 faces x 6 vertices).
     sky_vb: wgpu::Buffer,
+    /// Skybox face textures (kept alive; used by `skybox_face_bgs`).
     _skybox_textures: Vec<wgpu::Texture>,
+    /// Per-face bind groups for the skybox textures.
     skybox_face_bgs: Vec<wgpu::BindGroup>,
+    /// Sky hemisphere dome vertex buffer.
     sky_dome_vb: wgpu::Buffer,
+    /// Number of vertices in the sky dome mesh.
     sky_dome_vertex_count: u32,
+    /// Sky hemisphere dome render pipeline.
     sky_dome_pipeline: wgpu::RenderPipeline,
+    /// When `true` renders the skybox; when `false` renders the hemisphere dome.
     sky_use_box: bool,
+    /// Sky camera uniform buffer (rotation-only view matrix, no translation).
     sky_cam_buffer: wgpu::Buffer,
+    /// Bind group for the sky camera uniform.
     sky_cam_bg: wgpu::BindGroup,
+    /// Skybox (6-face) render pipeline.
     sky_pipeline: wgpu::RenderPipeline,
+    /// Compass ring texture (kept alive; used by `comp_ring_bg`).
     _comp_ring_tex: wgpu::Texture,
+    /// Compass arrow texture (kept alive; used by `comp_arrow_bg`).
     _comp_arrow_tex: wgpu::Texture,
+    /// Bind group containing the compass ring texture and sampler.
     comp_ring_bg: wgpu::BindGroup,
+    /// Bind group containing the compass arrow texture and sampler.
     comp_arrow_bg: wgpu::BindGroup,
+    /// Vertex buffer for both compass quads.
     compass_vb: wgpu::Buffer,
+    /// Compass HUD render pipeline.
     compass_pipeline: wgpu::RenderPipeline,
+    /// Logo texture (kept alive; used by `logo_bg`).
     _logo_tex: wgpu::Texture,
+    /// Bind group containing the logo texture and sampler.
     logo_bg: wgpu::BindGroup,
+    /// Vertex buffer for the logo quad.
     logo_vb: wgpu::Buffer,
+    /// Logo HUD render pipeline.
     logo_pipeline: wgpu::RenderPipeline,
+    /// Flag uniform buffer: view-projection matrix and elapsed time.
     flag_uniform_buffer: wgpu::Buffer,
+    /// Bind group for the flag uniform.
     flag_bg: wgpu::BindGroup,
+    /// Flag texture (kept alive; used by `flag_tex_bg`).
     _flag_tex: wgpu::Texture,
+    /// Bind group containing the flag texture and sampler.
     flag_tex_bg: wgpu::BindGroup,
+    /// Flag geometry vertex buffer.
     flag_vb: wgpu::Buffer,
+    /// Flag render pipeline.
     flag_pipeline: wgpu::RenderPipeline,
+    /// App start time; elapsed seconds drive the flag wave animation.
     start_time: Instant,
+    /// Discrete wave-equation water simulation state.
     water: water::Water,
+    /// GPU texture uploaded from [`water::Water::pixels`] each frame.
     water_tex: wgpu::Texture,
+    /// Bind group for the water effect's camera uniform.
     water_cam_bg: wgpu::BindGroup,
+    /// Bind group containing the water height texture and sampler.
     water_height_bg: wgpu::BindGroup,
+    /// Bind group containing the water floor texture and sampler.
     water_floor_bg: wgpu::BindGroup,
+    /// Vertex buffer for the water quad.
     water_vb: wgpu::Buffer,
+    /// Water effect render pipeline.
     water_pipeline: wgpu::RenderPipeline,
+    /// Fractal Perlin-noise cloud simulation state.
     perlin: perlin::PerlinNoise,
+    /// GPU texture uploaded from [`perlin::PerlinNoise::pixels`] each frame.
     perlin_tex: wgpu::Texture,
+    /// Bind group for the Perlin-noise effect's camera uniform.
     perlin_cam_bg: wgpu::BindGroup,
+    /// Bind group containing the Perlin-noise texture and sampler.
     perlin_tex_bg: wgpu::BindGroup,
+    /// Vertex buffer for the Perlin-noise quad.
     perlin_vb: wgpu::Buffer,
+    /// Perlin-noise cloud render pipeline.
     perlin_pipeline: wgpu::RenderPipeline,
+    /// Billboard particle fountain simulation state.
     particles: particles::Particles,
+    /// Procedurally generated Gaussian-blob particle sprite (kept alive).
     _particle_tex: wgpu::Texture,
+    /// Bind group for the particle effect's camera uniform.
     particle_cam_bg: wgpu::BindGroup,
+    /// Bind group containing the particle sprite texture and sampler.
     particle_tex_bg: wgpu::BindGroup,
+    /// Vertex buffer for billboard particle quads (re-uploaded each frame).
     particle_vb: wgpu::Buffer,
+    /// Particle render pipeline.
     particle_pipeline: wgpu::RenderPipeline,
+    /// CPU-side scratch buffer filled by [`particles::Particles::fill_vertices`].
     particle_scratch: Vec<particles::Vertex>,
+    /// Ping-pong textures for the texture-warp effect (kept alive).
     _warp_textures: [wgpu::Texture; 2],
+    /// Views into the two warp ping-pong textures.
     warp_views: [wgpu::TextureView; 2],
+    /// Index into `_warp_textures` of the texture currently being read (0 or 1).
     warp_active: usize,
+    /// Bind groups for sampling each of the two warp textures.
     warp_tex_bgs: [wgpu::BindGroup; 2],
+    /// Warp grid vertex buffer (randomised distortion mesh).
     warp_vb: wgpu::Buffer,
+    /// Warp render pipeline (distort previous warp frame).
     warp_pipeline: wgpu::RenderPipeline,
+    /// Vertex buffer for the fullscreen quad that displays the warp result.
     warp_display_vb: wgpu::Buffer,
+    /// Xorshift32 RNG state for warp grid randomisation.
     warp_rng: u32,
+    /// Timestamp of the previous frame, used to compute `dt`.
     last_update: Instant,
+    /// Timestamp of the last FPS counter update.
     last_fps_tick: Instant,
+    /// Frame count since [`last_fps_tick`](State::last_fps_tick).
     frame_count: u32,
 }
 
 impl State {
+    /// Initialises all GPU resources, simulation state, and render pipelines.
+    ///
+    /// Performs async wgpu initialisation: creates the surface, adapter, device,
+    /// queue, and surface configuration, then builds every pipeline, texture,
+    /// buffer, and bind group needed for the scene and its six dynamic effects.
+    ///
+    /// # Panics
+    ///
+    /// Panics if wgpu cannot find a suitable GPU adapter or if any DDS texture
+    /// asset cannot be loaded from disk.
     pub async fn new(window: Arc<Window>) -> Self {
         let size = window.inner_size();
 
@@ -1647,6 +1781,9 @@ impl State {
         }
     }
 
+    /// Handles window resize: reconfigures the surface and recreates the depth texture.
+    ///
+    /// No-ops if either dimension is zero (minimised window).
     pub fn resize(&mut self, size: winit::dpi::PhysicalSize<u32>) {
         if size.width == 0 || size.height == 0 {
             return;
@@ -1658,6 +1795,9 @@ impl State {
             make_depth_texture(&self.device, size.width, size.height);
     }
 
+    /// Toggles between the hemisphere sky dome and the 6-face skybox.
+    ///
+    /// Prints the new mode to stdout.
     pub fn toggle_sky(&mut self) {
         self.sky_use_box = !self.sky_use_box;
         println!(
@@ -1666,6 +1806,17 @@ impl State {
         );
     }
 
+    /// Advances all simulations and renders a full frame.
+    ///
+    /// Per-frame steps:
+    /// 1. Compute `dt` from [`last_update`](State::last_update).
+    /// 2. Update the camera via keyboard input.
+    /// 3. Upload camera, light, and flag uniforms.
+    /// 4. Tick simulations and upload textures/vertices: [`water::Water`],
+    ///    [`perlin::PerlinNoise`], [`particles::Particles`], [`fire::Fire`].
+    /// 5. Build a wgpu command encoder and record all render passes in order.
+    /// 6. Submit the command encoder; present the swapchain frame.
+    /// 7. Emit FPS to stdout once per 50 frames.
     pub fn render(&mut self, keys: &HashSet<KeyCode>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_update).as_secs_f32().min(0.1);
@@ -1979,6 +2130,11 @@ impl State {
     }
 }
 
+/// Generates a procedural 16x16 Gaussian-blob sprite for billboard particles.
+///
+/// Each pixel alpha = `exp(-3 * (dx^2 + dy^2)) * 255`, where dx/dy are
+/// normalised distances from the centre in `[-1, 1]`. RGB is always white.
+/// Uploaded to a `Rgba8Unorm` GPU texture.
 fn make_particle_sprite(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2034,6 +2190,7 @@ fn make_particle_sprite(
     (tex, view)
 }
 
+/// Creates a `Depth32Float` texture and view at the given dimensions.
 fn make_depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth"),
@@ -2053,6 +2210,9 @@ fn make_depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, 
     (tex, view)
 }
 
+/// Creates a 256-pixel wide toon-shading ramp texture.
+///
+/// Three flat bands: `[0, 0.25)` -> 30, `[0.25, 0.6)` -> 140, `[0.6, 1.0]` -> 255.
 #[cfg(feature = "toon")]
 fn make_toon_ramp(
     device: &wgpu::Device,
@@ -2111,6 +2271,15 @@ fn make_toon_ramp(
     (tex, view)
 }
 
+/// Loads a DDS texture from `path` into a wgpu GPU texture.
+///
+/// Supports DXT1 (`Bc1RgbaUnormSrgb`), DXT2/DXT3 (`Bc2RgbaUnorm`), and
+/// DXT4/DXT5 (`Bc3RgbaUnorm`). Reads only mip level 0.
+///
+/// # Panics
+///
+/// Panics if the file cannot be read, is not a valid DDS file, or uses an
+/// unsupported FourCC format.
 fn load_dds(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2177,6 +2346,10 @@ fn load_dds(
     (tex, view)
 }
 
+/// Generates a UV sphere mesh for the sky hemisphere with `edges` longitude
+/// slices and `rows` latitude bands above and below the equator.
+///
+/// Returns `rows*2 * edges * 6` vertices. Used by the sky dome render pass.
 fn generate_sky_sphere(edges: usize, rows: usize, radius: f32) -> Vec<scene::Vertex> {
     use std::f32::consts::PI;
     let total = rows * 2;
@@ -2214,6 +2387,9 @@ fn generate_sky_sphere(edges: usize, rows: usize, radius: f32) -> Vec<scene::Ver
     verts
 }
 
+/// Generates a cube (skybox) mesh with half-extent `s`.
+///
+/// Returns 36 vertices (6 faces x 6). Face order: +Z, +X, -Z, -X, +Y, -Y.
 fn generate_skybox(s: f32) -> Vec<scene::Vertex> {
     let mut verts = Vec::with_capacity(36);
     let face = |pts: [[f32; 5]; 4], vs: &mut Vec<scene::Vertex>| {
@@ -2283,6 +2459,10 @@ fn generate_skybox(s: f32) -> Vec<scene::Vertex> {
     verts
 }
 
+/// Generates a 64x64 procedural sky face texture for face index `face`.
+///
+/// Face 4 (top) is solid blue; face 5 (bottom) is near-black; all others
+/// are a vertical gradient from horizon blue to zenith light-blue.
 fn make_sky_face(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2346,6 +2526,10 @@ fn make_sky_face(
     (tex, view)
 }
 
+/// Builds a 2-D axis-aligned quad centred at `(cx, cy)` with half-extents
+/// `(hw, hh)` in pixel space, converted to NDC for a `w x h` viewport.
+///
+/// Returns 6 vertices (two CCW triangles).
 fn rect_quad(cx: f32, cy: f32, hw: f32, hh: f32, w: f32, h: f32) -> [Vertex2d; 6] {
     let ndc = |x: f32, y: f32| -> [f32; 2] { [(cx + x) / w * 2.0 - 1.0, 1.0 - (cy + y) / h * 2.0] };
     let tl = Vertex2d {
@@ -2367,6 +2551,10 @@ fn rect_quad(cx: f32, cy: f32, hw: f32, hh: f32, w: f32, h: f32) -> [Vertex2d; 6
     [tl, bl, tr, bl, br, tr]
 }
 
+/// Builds a 2-D square quad centred at `(cx, cy)` with half-extent `half`,
+/// rotated by `angle` radians, for a `w x h` viewport.
+///
+/// Used for the compass arrow (rotates to face north).
 fn compass_quad(cx: f32, cy: f32, half: f32, angle: f32, w: f32, h: f32) -> [Vertex2d; 6] {
     let (ca, sa) = (angle.cos(), angle.sin());
     let rot = |x: f32, y: f32| -> (f32, f32) { (x * ca - y * sa, x * sa + y * ca) };
@@ -2394,6 +2582,10 @@ fn compass_quad(cx: f32, cy: f32, half: f32, angle: f32, w: f32, h: f32) -> [Ver
     [tl, bl, tr, bl, br, tr]
 }
 
+/// Xorshift32 RNG that returns a value in `[lo, hi]`.
+///
+/// Uses the `(13, 17, 5)` maximal-period triplet. Used for warp grid
+/// jitter offsets.
 fn xwrand(rng: &mut u32, lo: i32, hi: i32) -> i32 {
     *rng ^= *rng << 13;
     *rng ^= *rng >> 17;
@@ -2402,6 +2594,12 @@ fn xwrand(rng: &mut u32, lo: i32, hi: i32) -> i32 {
     lo + (*rng % range) as i32
 }
 
+/// Generates a randomised `WARP_G x WARP_G` distortion mesh for the warp effect.
+///
+/// Each vertex has a screen-space NDC position on the regular grid plus a
+/// slightly jittered UV coordinate. The per-cell quads form a mesh that
+/// samples the previous warp frame at a slightly different location, creating
+/// a persistent shimmering warp effect.
 fn make_warp_grid(rng: &mut u32) -> Vec<Vertex2d> {
     const G: usize = WARP_G;
     let mut grid = vec![[0.0f32; 4]; G * G];
