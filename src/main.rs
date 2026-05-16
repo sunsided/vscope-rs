@@ -1,3 +1,4 @@
+mod math;
 mod camera;
 mod fire;
 mod particles;
