@@ -1,27 +1,53 @@
+//! Procedural multi-room scene geometry - faithful port of CreateScene() from
+//! reference-2's scene.h.
+//!
+//! Generates a static 906-vertex mesh split into three draw ranges:
+//! - [`FLOOR_RANGE`]: horizontal floor quads (0..255)
+//! - [`WALL_RANGE`]: vertical wall quads (255..651)
+//! - [`CEILING_RANGE`]: horizontal ceiling quads (651..906)
+//!
+//! All geometry is built from [`push_quad`] / [`push_tri`] calls that compute
+//! face normals automatically via the cross product.
+
 use crate::math::Vec3;
 
-// ---- Y levels (match reference scene.h constants) ----
-const FY: f32 = 0.0; // FLOOR_Y
-const CY: f32 = 3.0; // CEILING_Y
-const GY: f32 = 2.5; // GANG_CEILING_Y
-const PY: f32 = 1.25; // PODEST_Y
+/// Floor Y coordinate.
+const FY: f32 = 0.0;
+/// Ceiling Y coordinate (full-height rooms).
+const CY: f32 = 3.0;
+/// Gangway (corridor) ceiling Y coordinate - lower than room ceiling.
+const GY: f32 = 2.5;
+/// Podest (raised platform) Y coordinate.
+const PY: f32 = 1.25;
 
-// ---- Colors as [r, g, b, a]. Original was COLOR4(a, r, g, b). ----
+/// Floor surface color: light grey, fully opaque.
 const FLOOR: [f32; 4] = [0.75, 0.75, 0.75, 1.0];
+/// Ceiling color: light blue-grey tint, fully opaque.
 const CEILING: [f32; 4] = [0.75, 0.75, 0.90, 1.0];
+/// Wall color: light pink-grey tint, fully opaque.
 const WALL: [f32; 4] = [0.90, 0.75, 0.75, 1.0];
 
-// ---- Vertex type ----
-
+/// Scene geometry vertex.
+///
+/// `#[repr(C)]` ensures the layout matches the WGSL shader's vertex input:
+/// - location 0: `position` (Float32x3, offset 0)
+/// - location 1: `normal`   (Float32x3, offset 12)
+/// - location 2: `color`    (Float32x4, offset 24)
+/// - location 3: `uv`       (Float32x2, offset 40)
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
+    /// World-space position.
     pub position: [f32; 3],
+    /// Face normal (computed per-triangle via cross product).
     pub normal: [f32; 3],
+    /// RGBA surface color (constant per surface type).
     pub color: [f32; 4],
+    /// Texture coordinates derived from world position.
     pub uv: [f32; 2],
 }
 
+/// Packed wgpu vertex attribute descriptors for [`Vertex`].
 const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
     0 => Float32x3,  // position
     1 => Float32x3,  // normal
@@ -30,6 +56,7 @@ const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
 ];
 
 impl Vertex {
+    /// Returns the wgpu vertex buffer layout descriptor for [`Vertex`].
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
@@ -39,17 +66,27 @@ impl Vertex {
     }
 }
 
-// ---- Draw ranges (in vertex indices, not triangle indices) ----
+/// Vertex index range for floor geometry (255 vertices, 85 triangles).
 pub const FLOOR_RANGE: std::ops::Range<u32> = 0..255;
+/// Vertex index range for wall geometry (396 vertices, 132 triangles).
 pub const WALL_RANGE: std::ops::Range<u32> = 255..651;
+/// Vertex index range for ceiling geometry (255 vertices, 85 triangles).
 pub const CEILING_RANGE: std::ops::Range<u32> = 651..906;
 
-// ---- Scene generation ----
-
+/// Constructs a [`Vec3`] - shorthand used throughout scene generation.
 fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
 }
 
+/// Pushes a quad as two triangles (6 vertices) into `out`.
+///
+/// Vertices are ordered TL-TR-BL (triangle 1) and TR-BR-BL (triangle 2),
+/// which is standard counter-clockwise winding for a front-facing polygon.
+/// Normals are computed independently per triangle via the cross product so
+/// that slightly skewed quads still have correct per-face shading.
+///
+/// UV coordinates are derived by calling `uv_fn` on each world-space vertex
+/// position, allowing different mappings (XZ, XY, YZ) per surface orientation.
 fn push_quad(
     out: &mut Vec<Vertex>,
     tl: Vec3,
@@ -101,6 +138,10 @@ fn push_quad(
     });
 }
 
+/// Pushes a single triangle (3 vertices) into `out`.
+///
+/// Normal is computed as `(right - top).cross(left - top).normalize()`,
+/// giving a front-facing normal for CCW winding.
 fn push_tri(
     out: &mut Vec<Vertex>,
     top: Vec3,
@@ -133,31 +174,46 @@ fn push_tri(
     });
 }
 
+/// UV mapping using world XZ - used for horizontal (floor/ceiling) surfaces.
 fn uv_xz(p: Vec3) -> [f32; 2] {
     [p.x, p.z]
 }
+/// UV mapping using world XY - used for walls facing the Z axis.
 fn uv_xy(p: Vec3) -> [f32; 2] {
     [p.x, p.y]
 }
+/// UV mapping using world ZY - used for walls facing the X axis.
 fn uv_yz(p: Vec3) -> [f32; 2] {
     [p.z, p.y]
 }
 
+/// Push a horizontal quad (floor/ceiling) using XZ UV mapping.
 fn qxz(o: &mut Vec<Vertex>, tl: Vec3, tr: Vec3, bl: Vec3, br: Vec3, c: [f32; 4]) {
     push_quad(o, tl, tr, bl, br, uv_xz, c);
 }
+/// Push a Z-facing vertical quad using XY UV mapping.
 fn qxy(o: &mut Vec<Vertex>, tl: Vec3, tr: Vec3, bl: Vec3, br: Vec3, c: [f32; 4]) {
     push_quad(o, tl, tr, bl, br, uv_xy, c);
 }
+/// Push an X-facing vertical quad using ZY UV mapping.
 fn qyz(o: &mut Vec<Vertex>, tl: Vec3, tr: Vec3, bl: Vec3, br: Vec3, c: [f32; 4]) {
     push_quad(o, tl, tr, bl, br, uv_yz, c);
 }
+/// Push a horizontal triangle (floor/ceiling gap fill) using XZ UV mapping.
 fn txz(o: &mut Vec<Vertex>, top: Vec3, right: Vec3, left: Vec3, c: [f32; 4]) {
     push_tri(o, top, right, left, uv_xz, c);
 }
 
-/// Ported from reference Testanwendung/scene.h CreateScene().
-/// Produces exactly 906 vertices: floor[0..255], walls[255..651], ceiling[651..906].
+/// Generates the complete static scene mesh - ported from CreateScene() in scene.h.
+///
+/// Builds exactly 906 vertices in three sections:
+/// - Floor (`o[0..255]`): 42 quads + 5 triangles at Y = [`FY`] or [`PY`]
+/// - Walls (`o[255..651]`): 66 quads at full height ([`CY`]) or gangway height ([`GY`])
+/// - Ceiling (`o[651..906]`): 42 quads + 5 triangles at Y = [`CY`] or [`GY`]
+///
+/// The scene consists of three main rooms connected by corridors, including a
+/// raised podest (platform) in room 3. `debug_assert!` checks verify exact
+/// vertex counts at each section boundary.
 pub fn generate_scene() -> Vec<Vertex> {
     let mut o: Vec<Vertex> = Vec::with_capacity(906);
 
