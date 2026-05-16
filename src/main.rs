@@ -158,6 +158,25 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 }
 "#;
 
+const SKY_DOME_SHADER: &str = r#"
+struct Camera { view_proj: mat4x4<f32> }
+@group(0) @binding(0) var<uniform> camera: Camera;
+
+struct VertIn  { @location(0) position: vec3<f32> }
+struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) world_y: f32 }
+
+@vertex fn vs_dome(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip   = camera.view_proj * vec4(in.position, 1.0);
+    out.world_y = in.position.y;
+    return out;
+}
+@fragment fn fs_dome(in: VertOut) -> @location(0) vec4<f32> {
+    let t = clamp(in.world_y / 30.0, 0.0, 1.0);
+    return vec4(mix(vec3(0.7, 0.75, 0.8), vec3(0.2, 0.5, 0.9), t), 1.0);
+}
+"#;
+
 const COMPASS_SHADER: &str = r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
@@ -361,11 +380,12 @@ impl ApplicationHandler for App {
                 event: key_event, ..
             } => {
                 if let PhysicalKey::Code(code) = key_event.physical_key {
-                    if code == KeyCode::Escape
-                        && key_event.state == winit::event::ElementState::Pressed
-                    {
-                        event_loop.exit();
-                        return;
+                    if key_event.state == winit::event::ElementState::Pressed {
+                        match code {
+                            KeyCode::Escape => { event_loop.exit(); return; }
+                            KeyCode::KeyS => { state.toggle_sky(); }
+                            _ => {}
+                        }
                     }
                     match key_event.state {
                         winit::event::ElementState::Pressed => {
@@ -437,6 +457,10 @@ struct State {
     sky_vb: wgpu::Buffer,
     _skybox_textures: Vec<wgpu::Texture>,
     skybox_face_bgs: Vec<wgpu::BindGroup>,
+    sky_dome_vb: wgpu::Buffer,
+    sky_dome_vertex_count: u32,
+    sky_dome_pipeline: wgpu::RenderPipeline,
+    sky_use_box: bool,
     sky_cam_buffer: wgpu::Buffer,
     sky_cam_bg: wgpu::BindGroup,
     sky_pipeline: wgpu::RenderPipeline,
@@ -845,6 +869,61 @@ impl State {
             multiview_mask: None,
             cache: None,
         });
+
+        // Sky dome (gradient, no texture - alternative to skybox)
+        let dome_verts = generate_sky_sphere(32, 16, 30.0);
+        let sky_dome_vertex_count = dome_verts.len() as u32;
+        let sky_dome_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky dome vb"),
+            contents: bytemuck::cast_slice(&dome_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let sky_dome_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky dome shader"),
+            source: wgpu::ShaderSource::Wgsl(SKY_DOME_SHADER.into()),
+        });
+        let sky_dome_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky dome pl layout"),
+            bind_group_layouts: &[Some(&sky_cam_bgl)],
+            immediate_size: 0,
+        });
+        let sky_dome_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky dome pipeline"),
+            layout: Some(&sky_dome_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &sky_dome_shader,
+                entry_point: Some("vs_dome"),
+                compilation_options: Default::default(),
+                buffers: &[scene::Vertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_dome_shader,
+                entry_point: Some("fs_dome"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        println!("[s] toggle sky  (skybox)");
 
         // Fire effect
         let fire = fire::Fire::new();
@@ -1686,6 +1765,10 @@ impl State {
             sky_vb,
             _skybox_textures: skybox_textures,
             skybox_face_bgs,
+            sky_dome_vb,
+            sky_dome_vertex_count,
+            sky_dome_pipeline,
+            sky_use_box: true,
             sky_cam_buffer,
             sky_cam_bg,
             sky_pipeline,
@@ -1741,6 +1824,11 @@ impl State {
         self.surface.configure(&self.device, &self.config);
         (self.depth_texture, self.depth_view) =
             make_depth_texture(&self.device, size.width, size.height);
+    }
+
+    fn toggle_sky(&mut self) {
+        self.sky_use_box = !self.sky_use_box;
+        println!("[s] sky: {}", if self.sky_use_box { "skybox" } else { "dome" });
     }
 
     fn render(&mut self, keys: &HashSet<KeyCode>) {
@@ -1907,13 +1995,19 @@ impl State {
                 multiview_mask: None,
             });
 
-            pass.set_pipeline(&self.sky_pipeline);
             pass.set_bind_group(0, &self.sky_cam_bg, &[]);
-            pass.set_vertex_buffer(0, self.sky_vb.slice(..));
-            for (i, bg) in self.skybox_face_bgs.iter().enumerate() {
-                pass.set_bind_group(1, bg, &[]);
-                let base = (i * 6) as u32;
-                pass.draw(base..base + 6, 0..1);
+            if self.sky_use_box {
+                pass.set_pipeline(&self.sky_pipeline);
+                pass.set_vertex_buffer(0, self.sky_vb.slice(..));
+                for (i, bg) in self.skybox_face_bgs.iter().enumerate() {
+                    pass.set_bind_group(1, bg, &[]);
+                    let base = (i * 6) as u32;
+                    pass.draw(base..base + 6, 0..1);
+                }
+            } else {
+                pass.set_pipeline(&self.sky_dome_pipeline);
+                pass.set_vertex_buffer(0, self.sky_dome_vb.slice(..));
+                pass.draw(0..self.sky_dome_vertex_count, 0..1);
             }
 
             pass.set_pipeline(&self.pipeline);
@@ -2211,6 +2305,39 @@ fn load_dds(
 
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
+}
+
+fn generate_sky_sphere(edges: usize, rows: usize, radius: f32) -> Vec<scene::Vertex> {
+    use std::f32::consts::PI;
+    let total = rows * 2;
+    let sh = 2.0 * PI / edges as f32;
+    let sv = (PI / 2.0) / rows as f32;
+    let cols = edges + 1;
+    let mut p = vec![[0.0f32; 3]; (total + 1) * cols];
+    for row in 1..total {
+        let av = sv * row as f32 - sv * rows as f32;
+        for e in 0..=edges {
+            let ah = sh * e as f32;
+            p[row * cols + e] = [ah.cos() * av.cos(), av.sin(), ah.sin() * av.cos()];
+        }
+    }
+    for e in 0..=edges { p[e] = [0.0, -1.0, 0.0]; }
+    for e in 0..=edges { p[total * cols + e] = [0.0, 1.0, 0.0]; }
+    let v = |q: [f32; 3]| scene::Vertex {
+        position: [q[0] * radius, q[1] * radius, q[2] * radius],
+        normal: [0.0; 3],
+        color: [1.0; 4],
+        uv: [0.0; 2],
+    };
+    let mut verts = Vec::with_capacity(total * edges * 6);
+    for row in 0..total {
+        for e in 0..edges {
+            let (bl, br) = (p[row * cols + e], p[row * cols + e + 1]);
+            let (tl, tr) = (p[(row + 1) * cols + e], p[(row + 1) * cols + e + 1]);
+            verts.extend_from_slice(&[v(tl), v(bl), v(br), v(tl), v(br), v(tr)]);
+        }
+    }
+    verts
 }
 
 fn generate_skybox(s: f32) -> Vec<scene::Vertex> {
