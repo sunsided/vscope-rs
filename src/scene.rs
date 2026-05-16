@@ -1,4 +1,4 @@
-use glam::Vec3;
+use crate::math::Vec3;
 
 // ---- Y levels (match reference scene.h constants) ----
 const FY: f32 = 0.0; // FLOOR_Y

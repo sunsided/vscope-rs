@@ -9,7 +9,6 @@ toon = []
 [dependencies]
 wgpu = "29"
 winit = "0.30"
-glam = "0.32"
 bytemuck = { version = "1", features = ["derive"] }
 const_format = "0.2"
 pollster = "0.3"

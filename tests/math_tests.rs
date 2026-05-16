@@ -89,7 +89,9 @@ fn vec3_lerp_minmax() {
     let mid = a.lerp(b, 0.5);
     assert!((mid.x - 5.0).abs() < 1e-6);
     let mn = Vec3::new(1.0, 5.0, 3.0).min(Vec3::new(4.0, 2.0, 6.0));
-    assert_eq!(mn.x, 1.0); assert_eq!(mn.y, 2.0); assert_eq!(mn.z, 3.0);
+    assert_eq!(mn.x, 1.0);
+    assert_eq!(mn.y, 2.0);
+    assert_eq!(mn.z, 3.0);
 }
 
 #[test]
@@ -108,7 +110,8 @@ fn vec4_arithmetic() {
     let a = Vec4::new(1.0, 2.0, 3.0, 4.0);
     let b = Vec4::new(5.0, 6.0, 7.0, 8.0);
     let sum = a + b;
-    assert_eq!(sum.x, 6.0); assert_eq!(sum.w, 12.0);
+    assert_eq!(sum.x, 6.0);
+    assert_eq!(sum.w, 12.0);
     assert_eq!((a * 2.0).z, 6.0);
     assert_eq!((-a).y, -2.0);
 }
@@ -119,9 +122,13 @@ fn vec4_constants() {
     assert_eq!(Vec4::W.w, 1.0);
 }
 
-fn near(a: f32, b: f32) -> bool { (a - b).abs() < 1e-4 }
-fn mat_near(a: &[[f32;4];4], b: &[[f32;4];4]) -> bool {
-    a.iter().zip(b.iter()).all(|(ac, bc)| ac.iter().zip(bc.iter()).all(|(x,y)| near(*x,*y)))
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+fn mat_near(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> bool {
+    a.iter()
+        .zip(b.iter())
+        .all(|(ac, bc)| ac.iter().zip(bc.iter()).all(|(x, y)| near(*x, *y)))
 }
 
 #[test]
@@ -147,24 +154,37 @@ fn mat4_identity_and_from_cols() {
 #[test]
 fn mat4_multiply_vs_glam() {
     let a = Mat4::from_cols(
-        Vec4::new(1.0,2.0,3.0,4.0), Vec4::new(5.0,6.0,7.0,8.0),
-        Vec4::new(9.0,10.0,11.0,12.0), Vec4::new(13.0,14.0,15.0,16.0),
+        Vec4::new(1.0, 2.0, 3.0, 4.0),
+        Vec4::new(5.0, 6.0, 7.0, 8.0),
+        Vec4::new(9.0, 10.0, 11.0, 12.0),
+        Vec4::new(13.0, 14.0, 15.0, 16.0),
     );
     let b = Mat4::from_cols(
-        Vec4::new(1.0,0.0,0.0,0.0), Vec4::new(0.0,2.0,0.0,0.0),
-        Vec4::new(0.0,0.0,3.0,0.0), Vec4::new(1.0,1.0,1.0,1.0),
+        Vec4::new(1.0, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 3.0, 0.0),
+        Vec4::new(1.0, 1.0, 1.0, 1.0),
     );
     let g_a = glam::Mat4::from_cols(
-        glam::Vec4::new(1.0,2.0,3.0,4.0), glam::Vec4::new(5.0,6.0,7.0,8.0),
-        glam::Vec4::new(9.0,10.0,11.0,12.0), glam::Vec4::new(13.0,14.0,15.0,16.0),
+        glam::Vec4::new(1.0, 2.0, 3.0, 4.0),
+        glam::Vec4::new(5.0, 6.0, 7.0, 8.0),
+        glam::Vec4::new(9.0, 10.0, 11.0, 12.0),
+        glam::Vec4::new(13.0, 14.0, 15.0, 16.0),
     );
     let g_b = glam::Mat4::from_cols(
-        glam::Vec4::new(1.0,0.0,0.0,0.0), glam::Vec4::new(0.0,2.0,0.0,0.0),
-        glam::Vec4::new(0.0,0.0,3.0,0.0), glam::Vec4::new(1.0,1.0,1.0,1.0),
+        glam::Vec4::new(1.0, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 2.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, 3.0, 0.0),
+        glam::Vec4::new(1.0, 1.0, 1.0, 1.0),
     );
     let prod = (a * b).to_cols_array_2d();
     let g_prod = (g_a * g_b).to_cols_array_2d();
-    assert!(mat_near(&prod, &g_prod), "multiply mismatch:\n{:?}\n{:?}", prod, g_prod);
+    assert!(
+        mat_near(&prod, &g_prod),
+        "multiply mismatch:\n{:?}\n{:?}",
+        prod,
+        g_prod
+    );
 }
 
 #[test]
@@ -174,8 +194,11 @@ fn mat4_look_at_rh_vs_glam() {
     let up = Vec3::new(0.0, 1.0, 0.0);
     let m = Mat4::look_at_rh(eye, center, up).to_cols_array_2d();
     let g = glam::Mat4::look_at_rh(
-        glam::Vec3::new(1.0,2.0,3.0), glam::Vec3::ZERO, glam::Vec3::Y
-    ).to_cols_array_2d();
+        glam::Vec3::new(1.0, 2.0, 3.0),
+        glam::Vec3::ZERO,
+        glam::Vec3::Y,
+    )
+    .to_cols_array_2d();
     assert!(mat_near(&m, &g), "look_at_rh mismatch:\n{:?}\n{:?}", m, g);
 }
 
@@ -185,40 +208,51 @@ fn mat4_perspective_rh_vs_glam() {
     let aspect = 16.0 / 9.0;
     let m = Mat4::perspective_rh(fov, aspect, 0.1, 200.0).to_cols_array_2d();
     let g = glam::Mat4::perspective_rh(fov, aspect, 0.1, 200.0).to_cols_array_2d();
-    assert!(mat_near(&m, &g), "perspective_rh mismatch:\n{:?}\n{:?}", m, g);
+    assert!(
+        mat_near(&m, &g),
+        "perspective_rh mismatch:\n{:?}\n{:?}",
+        m,
+        g
+    );
 }
 
 #[test]
 fn mat4_inverse_vs_glam() {
     let m = Mat4::from_rows(
-        1.0, 2.0, 0.0, 0.0,
-        0.0, 1.0, 3.0, 0.0,
-        0.0, 0.0, 1.0, 4.0,
-        0.0, 0.0, 0.0, 1.0,
+        1.0, 2.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 1.0,
     );
     // Same matrix in glam column-major order:
     // Row-major [1,2,0,0, 0,1,3,0, 0,0,1,4, 0,0,0,1]
     // -> cols[0]=[1,0,0,0] cols[1]=[2,1,0,0] cols[2]=[0,3,1,0] cols[3]=[0,0,4,1]
     let g_m = glam::Mat4::from_cols(
-        glam::Vec4::new(1.0,0.0,0.0,0.0),
-        glam::Vec4::new(2.0,1.0,0.0,0.0),
-        glam::Vec4::new(0.0,3.0,1.0,0.0),
-        glam::Vec4::new(0.0,0.0,4.0,1.0),
+        glam::Vec4::new(1.0, 0.0, 0.0, 0.0),
+        glam::Vec4::new(2.0, 1.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 3.0, 1.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, 4.0, 1.0),
     );
     let inv = m.inverse().unwrap().to_cols_array_2d();
     let g_inv = g_m.inverse().to_cols_array_2d();
-    assert!(mat_near(&inv, &g_inv), "inverse mismatch:\n{:?}\n{:?}", inv, g_inv);
+    assert!(
+        mat_near(&inv, &g_inv),
+        "inverse mismatch:\n{:?}\n{:?}",
+        inv,
+        g_inv
+    );
 }
 
 #[test]
 fn mat4_transpose_vs_glam() {
     let m = Mat4::from_cols(
-        Vec4::new(1.0,2.0,3.0,4.0), Vec4::new(5.0,6.0,7.0,8.0),
-        Vec4::new(9.0,10.0,11.0,12.0), Vec4::new(13.0,14.0,15.0,16.0),
+        Vec4::new(1.0, 2.0, 3.0, 4.0),
+        Vec4::new(5.0, 6.0, 7.0, 8.0),
+        Vec4::new(9.0, 10.0, 11.0, 12.0),
+        Vec4::new(13.0, 14.0, 15.0, 16.0),
     );
     let g_m = glam::Mat4::from_cols(
-        glam::Vec4::new(1.0,2.0,3.0,4.0), glam::Vec4::new(5.0,6.0,7.0,8.0),
-        glam::Vec4::new(9.0,10.0,11.0,12.0), glam::Vec4::new(13.0,14.0,15.0,16.0),
+        glam::Vec4::new(1.0, 2.0, 3.0, 4.0),
+        glam::Vec4::new(5.0, 6.0, 7.0, 8.0),
+        glam::Vec4::new(9.0, 10.0, 11.0, 12.0),
+        glam::Vec4::new(13.0, 14.0, 15.0, 16.0),
     );
     let t = m.transpose().to_cols_array_2d();
     let g_t = g_m.transpose().to_cols_array_2d();
@@ -248,7 +282,8 @@ fn quat_near(a: Quat, bx: f32, by: f32, bz: f32, bw: f32) -> bool {
 #[test]
 fn quat_identity_normalize() {
     let id = Quat::IDENTITY;
-    assert_eq!(id.x, 0.0); assert_eq!(id.w, 1.0);
+    assert_eq!(id.x, 0.0);
+    assert_eq!(id.w, 1.0);
     let q = Quat::new(1.0, 2.0, 3.0, 4.0);
     let n = q.normalize();
     assert!(near(n.length(), 1.0));
@@ -262,8 +297,12 @@ fn quat_multiply_vs_glam() {
     let g1 = glam::Quat::from_axis_angle(glam::Vec3::Y, std::f32::consts::FRAC_PI_4);
     let g2 = glam::Quat::from_axis_angle(glam::Vec3::X, std::f32::consts::FRAC_PI_4);
     let g_prod = g1 * g2;
-    assert!(quat_near(prod, g_prod.x, g_prod.y, g_prod.z, g_prod.w),
-        "quat mul mismatch: {:?} vs {:?}", prod, g_prod);
+    assert!(
+        quat_near(prod, g_prod.x, g_prod.y, g_prod.z, g_prod.w),
+        "quat mul mismatch: {:?} vs {:?}",
+        prod,
+        g_prod
+    );
 }
 
 #[test]
@@ -285,8 +324,15 @@ fn quat_slerp_vs_glam() {
     let g1 = glam::Quat::from_axis_angle(glam::Vec3::Y, 0.0);
     let g2 = glam::Quat::from_axis_angle(glam::Vec3::Y, std::f32::consts::FRAC_PI_2);
     let g_mid = g1.slerp(g2, 0.5);
-    assert!(near(mid.x, g_mid.x) && near(mid.y, g_mid.y) && near(mid.z, g_mid.z) && near(mid.w.abs(), g_mid.w.abs()),
-        "slerp mismatch: {:?} vs {:?}", mid, g_mid);
+    assert!(
+        near(mid.x, g_mid.x)
+            && near(mid.y, g_mid.y)
+            && near(mid.z, g_mid.z)
+            && near(mid.w.abs(), g_mid.w.abs()),
+        "slerp mismatch: {:?} vs {:?}",
+        mid,
+        g_mid
+    );
 }
 
 #[test]
@@ -295,5 +341,10 @@ fn quat_to_mat4_vs_glam() {
     let g_q = glam::Quat::from_axis_angle(glam::Vec3::new(1.0, 1.0, 0.0).normalize(), 1.2);
     let m = q.to_mat4().to_cols_array_2d();
     let g_m = glam::Mat4::from_quat(g_q).to_cols_array_2d();
-    assert!(mat_near(&m, &g_m), "quat->mat4 mismatch:\n{:?}\n{:?}", m, g_m);
+    assert!(
+        mat_near(&m, &g_m),
+        "quat->mat4 mismatch:\n{:?}\n{:?}",
+        m,
+        g_m
+    );
 }

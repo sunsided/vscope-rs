@@ -1,6 +1,6 @@
-mod math;
 mod camera;
 mod fire;
+mod math;
 mod particles;
 mod perlin;
 mod scene;
@@ -2805,10 +2805,10 @@ fn update_camera(cam: &mut Camera, keys: &HashSet<KeyCode>, dt: f32) {
         cam.position += right * SPEED * dt;
     }
     if keys.contains(&KeyCode::Space) {
-        cam.position += glam::Vec3::Y * SPEED * dt;
+        cam.position += crate::math::Vec3::Y * SPEED * dt;
     }
     if keys.contains(&KeyCode::ShiftLeft) {
-        cam.position -= glam::Vec3::Y * SPEED * dt;
+        cam.position -= crate::math::Vec3::Y * SPEED * dt;
     }
     if keys.contains(&KeyCode::ArrowLeft) {
         cam.yaw += ROT * dt;
