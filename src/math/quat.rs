@@ -174,14 +174,12 @@ impl Quat {
 
     /// Compute intermediate control points for squad.
     pub fn squad_setup(q0: Self, q1: Self, q2: Self, q3: Self) -> (Self, Self) {
+        let q0n = q0.normalize();
         let q1n = q1.normalize();
         let q2n = q2.normalize();
-        let a = q1n
-            * (((-(q1n.ln() + q0.normalize().ln())) + (q2n.ln() + q3.normalize().ln())) * -0.25)
-                .exp();
-        let b = q2n
-            * (((-(q2n.ln() + q1n.ln())) + (q3.normalize().ln() + q0.normalize().ln())) * -0.25)
-                .exp();
+        let q3n = q3.normalize();
+        let a = q1n * (((q1n.inverse() * q2n).ln() + (q1n.inverse() * q0n).ln()) * -0.25).exp();
+        let b = q2n * (((q2n.inverse() * q3n).ln() + (q2n.inverse() * q1n).ln()) * -0.25).exp();
         (a, b)
     }
 
@@ -223,9 +221,9 @@ impl Quat {
     /// Extract Euler angles (pitch=X rotation, yaw=Y rotation, roll=Z rotation).
     pub fn to_euler(self) -> (f32, f32, f32) {
         let m = self.to_mat4();
-        let pitch = (-m.cols[1][2]).clamp(-1.0, 1.0).asin();
-        let yaw = m.cols[0][2].atan2(m.cols[2][2]);
-        let roll = m.cols[1][0].atan2(m.cols[1][1]);
+        let pitch = (-m.cols[2][1]).clamp(-1.0, 1.0).asin();
+        let yaw = m.cols[2][0].atan2(m.cols[2][2]);
+        let roll = m.cols[0][1].atan2(m.cols[1][1]);
         (pitch, yaw, roll)
     }
 

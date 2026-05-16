@@ -207,7 +207,7 @@ impl Mat4 {
         let q = far / (far - near);
         Self {
             cols: [
-                [aspect * cot, 0.0, 0.0, 0.0],
+                [cot / aspect, 0.0, 0.0, 0.0],
                 [0.0, cot, 0.0, 0.0],
                 [0.0, 0.0, q, 1.0],
                 [0.0, 0.0, -q * near, 0.0],
