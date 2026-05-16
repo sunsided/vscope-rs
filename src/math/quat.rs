@@ -28,7 +28,6 @@ impl Quat {
     }
 
     /// Construct from yaw (Y), pitch (X), roll (Z) in radians.
-    /// Matches D3DXQuaternionRotationYawPitchRoll convention.
     pub fn from_euler_yaw_pitch_roll(yaw: f32, pitch: f32, roll: f32) -> Self {
         let (sy, cy) = (yaw * 0.5).sin_cos();
         let (sp, cp) = (pitch * 0.5).sin_cos();
@@ -41,7 +40,7 @@ impl Quat {
         )
     }
 
-    /// Construct from a rotation matrix. Matches D3DXQuaternionRotationMatrix.
+    /// Construct from a rotation matrix.
     pub fn from_mat4(m: &Mat4) -> Self {
         let trace = m.cols[0][0] + m.cols[1][1] + m.cols[2][2];
         if trace > 0.0 {
@@ -121,7 +120,7 @@ impl Quat {
         )
     }
 
-    /// Spherical linear interpolation. Matches D3DXQuaternionSlerp.
+    /// Spherical linear interpolation.
     pub fn slerp(self, rhs: Self, t: f32) -> Self {
         let mut dot = self.dot(rhs);
         let rhs = if dot < 0.0 {
@@ -167,7 +166,7 @@ impl Quat {
         }
     }
 
-    /// Spherical quadrangle interpolation. Matches D3DXQuaternionSquad.
+    /// Spherical quadrangle interpolation.
     pub fn squad(q1: Self, a: Self, b: Self, q2: Self, t: f32) -> Self {
         q1.slerp(q2, t).slerp(a.slerp(b, t), 2.0 * t * (1.0 - t))
     }
