@@ -1,3 +1,7 @@
+use std::collections::HashSet;
+
+use winit::keyboard::KeyCode;
+
 use crate::math::{Mat4, Vec3, Vec4};
 
 pub struct Camera {
@@ -51,5 +55,38 @@ impl Camera {
         CameraUniform {
             view_proj: (proj * view).to_cols_array_2d(),
         }
+    }
+}
+
+pub fn update_camera(cam: &mut Camera, keys: &HashSet<KeyCode>, dt: f32) {
+    const SPEED: f32 = 5.0;
+    const ROT: f32 = 1.8;
+
+    let fwd = cam.forward();
+    let right = cam.right();
+
+    if keys.contains(&KeyCode::KeyW) {
+        cam.position += fwd * SPEED * dt;
+    }
+    if keys.contains(&KeyCode::KeyS) {
+        cam.position -= fwd * SPEED * dt;
+    }
+    if keys.contains(&KeyCode::KeyA) {
+        cam.position -= right * SPEED * dt;
+    }
+    if keys.contains(&KeyCode::KeyD) {
+        cam.position += right * SPEED * dt;
+    }
+    if keys.contains(&KeyCode::Space) {
+        cam.position += Vec3::Y * SPEED * dt;
+    }
+    if keys.contains(&KeyCode::ShiftLeft) {
+        cam.position -= Vec3::Y * SPEED * dt;
+    }
+    if keys.contains(&KeyCode::ArrowLeft) {
+        cam.yaw += ROT * dt;
+    }
+    if keys.contains(&KeyCode::ArrowRight) {
+        cam.yaw -= ROT * dt;
     }
 }
