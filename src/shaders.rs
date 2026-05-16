@@ -26,7 +26,9 @@
 /// - `VertIn` input struct (positions, normal, color, uv)
 /// - `VertOut` interpolated struct (clip position, color, world_pos, normal, uv)
 /// - `vs_main` vertex shader: transforms position to clip space, passes through attributes
-pub const SHADER_COMMON: &str = r#"
+pub const SHADER_COMMON: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 struct Light {
     position: vec3<f32>,
@@ -73,6 +75,7 @@ struct VertOut {
 #[cfg(not(feature = "toon"))]
 pub const SHADER: &str = const_format::concatcp!(
     SHADER_COMMON,
+    // language=glsl
     r#"
 @fragment fn fs_main(in: VertOut) -> @location(0) vec4<f32> {
     let to_light = light.position - in.world_pos;
@@ -94,6 +97,7 @@ pub const SHADER: &str = const_format::concatcp!(
 #[cfg(feature = "toon")]
 pub const SHADER: &str = const_format::concatcp!(
     SHADER_COMMON,
+    // language=glsl
     r#"
 @group(2) @binding(0) var ramp_tex: texture_2d<f32>;
 @group(2) @binding(1) var ramp_smp: sampler;
@@ -115,7 +119,9 @@ pub const SHADER: &str = const_format::concatcp!(
 /// Vertex shader transforms position with a rotation-only view matrix (no
 /// translation, so the sky never moves with the camera).
 /// Fragment shader: straight texture sample.
-pub const SKY_SHADER: &str = r#"
+pub const SKY_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -140,7 +146,9 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 /// No texture - color is computed analytically in the fragment shader.
 /// Passes world-space Y to the fragment stage; fragment maps Y to `[0, 1]`
 /// over the range `[0, 30]` and lerps from horizon grey-blue to zenith blue.
-pub const SKY_DOME_SHADER: &str = r#"
+pub const SKY_DOME_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -165,7 +173,9 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) world_y: f32 }
 /// Exposes two fragment entry points:
 /// - `fs_compass`: straight texture sample (used for compass ring and arrow)
 /// - `fs_logo`: texture sample with alpha scaled to `192/255` (semi-transparent logo)
-pub const COMPASS_SHADER: &str = r#"
+pub const COMPASS_SHADER: &str =
+    // language=glsl
+    r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 
@@ -192,7 +202,9 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 /// Textured world-space quad; the fire texture is uploaded from CPU each frame.
 /// Fragment shader: straight texture sample (color mapping done on the CPU side
 /// in [`fire::Fire::palette`]).
-pub const FIRE_SHADER: &str = r#"
+pub const FIRE_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -229,7 +241,9 @@ struct VertOut {
 /// samples (offset 1/128), scales by 3.0 to get a UV displacement, then samples
 /// the floor texture at the displaced coordinate. Applies a blue tint
 /// `(0.65, 0.82, 1.0)` and 78% opacity.
-pub const WATER_SHADER: &str = r#"
+pub const WATER_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var height_tex: texture_2d<f32>;
@@ -265,7 +279,9 @@ struct VertOut { @builtin(position) clip_pos: vec4<f32>, @location(0) uv: vec2<f
 /// Fragment shader applies a 2-D UV warp driven by `u.time` to simulate waving:
 /// - `dx = sin((uv.y * 128 + time*100) * TAU/128) * (10/128)`
 /// - `dy = sin((uv.x * 128 + time*100) * TAU/128) * (20/128)`
-pub const FLAG_SHADER: &str = r#"
+pub const FLAG_SHADER: &str =
+    // language=glsl
+    r#"
 struct FlagUniform {
     view_proj: mat4x4<f32>,
     time: f32,
@@ -299,7 +315,9 @@ const TAU: f32 = 6.28318530;
 /// Each vertex carries position (world-space billboard corner), RGBA color,
 /// and UV. Fragment shader multiplies vertex alpha by the sprite texture alpha
 /// so the Gaussian-blob sprite shape controls the fade-out at particle edges.
-pub const PARTICLE_SHADER: &str = r#"
+pub const PARTICLE_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -326,7 +344,9 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) color: vec4<f3
 /// Simple textured world-space quad; the noise texture is regenerated and
 /// uploaded from CPU each frame. Fragment shader: straight texture sample
 /// (the blue tint and alpha are baked into the CPU-generated pixel data).
-pub const PERLIN_SHADER: &str = r#"
+pub const PERLIN_SHADER: &str =
+    // language=glsl
+    r#"
 struct Camera { view_proj: mat4x4<f32> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -351,7 +371,9 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 /// Fullscreen (NDC) 2-D quad. Reads the previous warp frame via jittered UV
 /// coordinates (set by [`make_warp_grid`]) to produce a shimmering distortion.
 /// The result is written to the other ping-pong texture for the next frame.
-pub const WARP_SHADER: &str = r#"
+pub const WARP_SHADER: &str =
+    // language=glsl
+    r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 
