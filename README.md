@@ -1,7 +1,7 @@
 # vscope-rs
 
 A faithful Rust port of "the new V-Scope" - a real-time 3D demo engine written by
-Markus Mayer in C++/DirectX 9 between May 2002 and November 2003.
+me in C++/DirectX 9 between May 2002 and November 2003 in order to learn 3D game programming.
 
 The original reached build 2199 on its last logged run (2003-11-09) before being
 shelved. This project reconstructs it on a modern GPU stack: wgpu (WebGPU), winit,
@@ -23,8 +23,9 @@ running in real time:
 | Texture-warp panel | UV distortion pre-pass into an off-screen render target |
 
 The scene also has a skybox (toggle between 6-face cube and gradient dome), a
-point light tracking the camera, diffuse shading, DXT1 floor/wall/ceiling textures,
-a HUD compass, and the classic engine logo overlay.
+point light tracking the camera, diffuse shading, DXT1/DXT3/DXT5-compressed textures
+for floor, walls, and ceiling (loaded directly from the original `.dds` files in the
+reference submodules), a HUD compass, and the classic engine logo overlay.
 
 An optional toon/cel-shading mode (`--features toon`) replaces the diffuse pass with
 a 1D ramp texture lookup, replicating the `toonshader.vsh` VS 1.1 assembly shader
@@ -133,6 +134,7 @@ src/
 | GPU data casting | bytemuck |
 | Compile-time string formatting | const_format |
 | Logging | env_logger, log |
+| DDS loading | hand-rolled (no crate): reads DDS header, maps DXT1/3/5 fourcc to `wgpu::TextureFormat`, uploads mip 0 directly |
 
 ## Development timeline (original engine)
 
