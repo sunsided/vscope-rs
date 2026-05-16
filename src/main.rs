@@ -2524,8 +2524,8 @@ fn load_dds(
             std::str::from_utf8(fourcc)
         ),
     };
-    let blocks_wide = (width + 3) / 4;
-    let blocks_high = (height + 3) / 4;
+    let blocks_wide = width.div_ceil(4);
+    let blocks_high = height.div_ceil(4);
     let bytes_per_row = blocks_wide * bytes_per_block;
     let mip0_bytes = (bytes_per_row * blocks_high) as usize;
 
@@ -2582,11 +2582,11 @@ fn generate_sky_sphere(edges: usize, rows: usize, radius: f32) -> Vec<scene::Ver
             p[row * cols + e] = [ah.cos() * av.cos(), av.sin(), ah.sin() * av.cos()];
         }
     }
-    for e in 0..=edges {
-        p[e] = [0.0, -1.0, 0.0];
+    for v in p.iter_mut().take(edges + 1) {
+        *v = [0.0, -1.0, 0.0];
     }
-    for e in 0..=edges {
-        p[total * cols + e] = [0.0, 1.0, 0.0];
+    for v in p[total * cols..].iter_mut().take(edges + 1) {
+        *v = [0.0, 1.0, 0.0];
     }
     let v = |q: [f32; 3]| scene::Vertex {
         position: [q[0] * radius, q[1] * radius, q[2] * radius],
