@@ -382,8 +382,13 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(code) = key_event.physical_key {
                     if key_event.state == winit::event::ElementState::Pressed {
                         match code {
-                            KeyCode::Escape => { event_loop.exit(); return; }
-                            KeyCode::KeyS => { state.toggle_sky(); }
+                            KeyCode::Escape => {
+                                event_loop.exit();
+                                return;
+                            }
+                            KeyCode::Digit1 => {
+                                state.toggle_sky();
+                            }
                             _ => {}
                         }
                     }
@@ -923,7 +928,7 @@ impl State {
             cache: None,
         });
 
-        println!("[s] toggle sky  (skybox)");
+        println!("[1] toggle sky  (skybox)");
 
         // Fire effect
         let fire = fire::Fire::new();
@@ -1548,12 +1553,42 @@ impl State {
         let pn = [0.0f32, -1.0, 0.0];
         let pc = [1.0f32; 4];
         let perlin_verts = [
-            scene::Vertex { position: [0.5, 2.99, -1.5], normal: pn, color: pc, uv: [0.0, 0.0] },
-            scene::Vertex { position: [0.5, 2.99, -7.5], normal: pn, color: pc, uv: [0.0, 1.0] },
-            scene::Vertex { position: [6.5, 2.99, -1.5], normal: pn, color: pc, uv: [1.0, 0.0] },
-            scene::Vertex { position: [0.5, 2.99, -7.5], normal: pn, color: pc, uv: [0.0, 1.0] },
-            scene::Vertex { position: [6.5, 2.99, -7.5], normal: pn, color: pc, uv: [1.0, 1.0] },
-            scene::Vertex { position: [6.5, 2.99, -1.5], normal: pn, color: pc, uv: [1.0, 0.0] },
+            scene::Vertex {
+                position: [0.5, 2.99, -1.5],
+                normal: pn,
+                color: pc,
+                uv: [0.0, 0.0],
+            },
+            scene::Vertex {
+                position: [0.5, 2.99, -7.5],
+                normal: pn,
+                color: pc,
+                uv: [0.0, 1.0],
+            },
+            scene::Vertex {
+                position: [6.5, 2.99, -1.5],
+                normal: pn,
+                color: pc,
+                uv: [1.0, 0.0],
+            },
+            scene::Vertex {
+                position: [0.5, 2.99, -7.5],
+                normal: pn,
+                color: pc,
+                uv: [0.0, 1.0],
+            },
+            scene::Vertex {
+                position: [6.5, 2.99, -7.5],
+                normal: pn,
+                color: pc,
+                uv: [1.0, 1.0],
+            },
+            scene::Vertex {
+                position: [6.5, 2.99, -1.5],
+                normal: pn,
+                color: pc,
+                uv: [1.0, 0.0],
+            },
         ];
         let perlin_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("perlin vb"),
@@ -1828,7 +1863,10 @@ impl State {
 
     fn toggle_sky(&mut self) {
         self.sky_use_box = !self.sky_use_box;
-        println!("[s] sky: {}", if self.sky_use_box { "skybox" } else { "dome" });
+        println!(
+            "[1] sky: {}",
+            if self.sky_use_box { "skybox" } else { "dome" }
+        );
     }
 
     fn render(&mut self, keys: &HashSet<KeyCode>) {
@@ -2321,8 +2359,12 @@ fn generate_sky_sphere(edges: usize, rows: usize, radius: f32) -> Vec<scene::Ver
             p[row * cols + e] = [ah.cos() * av.cos(), av.sin(), ah.sin() * av.cos()];
         }
     }
-    for e in 0..=edges { p[e] = [0.0, -1.0, 0.0]; }
-    for e in 0..=edges { p[total * cols + e] = [0.0, 1.0, 0.0]; }
+    for e in 0..=edges {
+        p[e] = [0.0, -1.0, 0.0];
+    }
+    for e in 0..=edges {
+        p[total * cols + e] = [0.0, 1.0, 0.0];
+    }
     let v = |q: [f32; 3]| scene::Vertex {
         position: [q[0] * radius, q[1] * radius, q[2] * radius],
         normal: [0.0; 3],
@@ -2352,12 +2394,60 @@ fn generate_skybox(s: f32) -> Vec<scene::Vertex> {
         let [v0, v1, v2, v3] = [v(pts[0]), v(pts[1]), v(pts[2]), v(pts[3])];
         vs.extend_from_slice(&[v0, v1, v2, v2, v1, v3]);
     };
-    face([[-s,-s, s, 0.0,1.0],[-s, s, s, 0.0,0.0],[ s,-s, s, 1.0,1.0],[ s, s, s, 1.0,0.0]], &mut verts); // Front +Z
-    face([[ s,-s, s, 0.0,1.0],[ s, s, s, 0.0,0.0],[ s,-s,-s, 1.0,1.0],[ s, s,-s, 1.0,0.0]], &mut verts); // Right +X
-    face([[ s,-s,-s, 0.0,1.0],[ s, s,-s, 0.0,0.0],[-s,-s,-s, 1.0,1.0],[-s, s,-s, 1.0,0.0]], &mut verts); // Back  -Z
-    face([[-s,-s,-s, 0.0,1.0],[-s, s,-s, 0.0,0.0],[-s,-s, s, 1.0,1.0],[-s, s, s, 1.0,0.0]], &mut verts); // Left  -X
-    face([[-s, s, s, 0.0,1.0],[-s, s,-s, 0.0,0.0],[ s, s, s, 1.0,1.0],[ s, s,-s, 1.0,0.0]], &mut verts); // Top   +Y
-    face([[-s,-s,-s, 0.0,1.0],[-s,-s, s, 0.0,0.0],[ s,-s,-s, 1.0,1.0],[ s,-s, s, 1.0,0.0]], &mut verts); // Bot   -Y
+    face(
+        [
+            [-s, -s, s, 0.0, 1.0],
+            [-s, s, s, 0.0, 0.0],
+            [s, -s, s, 1.0, 1.0],
+            [s, s, s, 1.0, 0.0],
+        ],
+        &mut verts,
+    ); // Front +Z
+    face(
+        [
+            [s, -s, s, 0.0, 1.0],
+            [s, s, s, 0.0, 0.0],
+            [s, -s, -s, 1.0, 1.0],
+            [s, s, -s, 1.0, 0.0],
+        ],
+        &mut verts,
+    ); // Right +X
+    face(
+        [
+            [s, -s, -s, 0.0, 1.0],
+            [s, s, -s, 0.0, 0.0],
+            [-s, -s, -s, 1.0, 1.0],
+            [-s, s, -s, 1.0, 0.0],
+        ],
+        &mut verts,
+    ); // Back  -Z
+    face(
+        [
+            [-s, -s, -s, 0.0, 1.0],
+            [-s, s, -s, 0.0, 0.0],
+            [-s, -s, s, 1.0, 1.0],
+            [-s, s, s, 1.0, 0.0],
+        ],
+        &mut verts,
+    ); // Left  -X
+    face(
+        [
+            [-s, s, s, 0.0, 1.0],
+            [-s, s, -s, 0.0, 0.0],
+            [s, s, s, 1.0, 1.0],
+            [s, s, -s, 1.0, 0.0],
+        ],
+        &mut verts,
+    ); // Top   +Y
+    face(
+        [
+            [-s, -s, -s, 0.0, 1.0],
+            [-s, -s, s, 0.0, 0.0],
+            [s, -s, -s, 1.0, 1.0],
+            [s, -s, s, 1.0, 0.0],
+        ],
+        &mut verts,
+    ); // Bot   -Y
     verts
 }
 
@@ -2389,7 +2479,11 @@ fn make_sky_face(
     }
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sky face"),
-        size: wgpu::Extent3d { width: S, height: S, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: S,
+            height: S,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -2410,7 +2504,11 @@ fn make_sky_face(
             bytes_per_row: Some(S * 4),
             rows_per_image: Some(S),
         },
-        wgpu::Extent3d { width: S, height: S, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: S,
+            height: S,
+            depth_or_array_layers: 1,
+        },
     );
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
