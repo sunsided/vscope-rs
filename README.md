@@ -7,6 +7,21 @@ The original reached build 2199 on its last logged run (2003-11-09) before being
 shelved. This project reconstructs it on a modern GPU stack: wgpu (WebGPU), winit,
 and WGSL shaders, with no legacy dependencies.
 
+## Screenshots
+
+![Full level overview with skybox](.readme/map-top-skybox.png)
+
+<table>
+  <tr>
+    <td><img src=".readme/retro-fire.png" alt="DOOM-style fire with billboard particles"/></td>
+    <td><img src=".readme/flag-water-perlin.png" alt="Waving flag, rippling water, Perlin-noise ceiling"/></td>
+  </tr>
+  <tr>
+    <td><img src=".readme/different-floor-levels.png" alt="Multi-level corridor geometry"/></td>
+    <td><img src=".readme/map-top-skydome.png" alt="Top-down view with gradient skydome"/></td>
+  </tr>
+</table>
+
 ## What it renders
 
 An interior scene of three rooms connected by corridors (906 hard-coded vertices,
