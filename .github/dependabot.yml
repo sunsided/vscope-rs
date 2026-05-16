@@ -1,16 +1,28 @@
 version: 2
 
 updates:
-  - package-ecosystem: "github-actions"
+  - package-ecosystem: cargo
     directory: "/"
     schedule:
-      interval: "weekly"
-    labels:
-      - "dependencies"
+      interval: weekly
+    groups:
+      major-updates:
+        update-types:
+          - major
+      minor-and-patch-updates:
+        update-types:
+          - minor
+          - patch
 
-  - package-ecosystem: "cargo"
+  - package-ecosystem: github-actions
     directory: "/"
     schedule:
-      interval: "weekly"
-    labels:
-      - "dependencies"
+      interval: weekly
+    groups:
+      major-updates:
+        update-types:
+          - major
+      minor-and-patch-updates:
+        update-types:
+          - minor
+          - patch

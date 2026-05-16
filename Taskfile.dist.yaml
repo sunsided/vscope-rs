@@ -118,11 +118,9 @@ tasks:
     cmds:
       - "{{.CARGO}} clean"
 
-  run:the-broken-seal:
-    desc: Run The Broken Seal example
+  run:
+    desc: Run the game demo
     aliases:
-      - run
       - example
-      - example:the-broken-seal
     cmds:
-      - "{{.CARGO}} run --example the_broken_seal --features=yaml"
+      - "{{.CARGO}} run"
