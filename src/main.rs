@@ -326,6 +326,27 @@ struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> 
 }
 "#;
 
+const WARP_SHADER: &str = r#"
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+
+struct VertIn  { @location(0) pos: vec2<f32>, @location(1) uv: vec2<f32> }
+struct VertOut { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
+
+@vertex fn vs_warp(in: VertIn) -> VertOut {
+    var out: VertOut;
+    out.clip = vec4(in.pos, 0.0, 1.0);
+    out.uv = in.uv;
+    return out;
+}
+@fragment fn fs_warp(in: VertOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, smp, in.uv);
+}
+"#;
+
+const WARP_G: usize = 50;
+const WARP_VERT_COUNT: usize = (WARP_G - 1) * (WARP_G - 1) * 6;
+
 fn main() {
     env_logger::init();
     let event_loop = EventLoop::new().unwrap();
@@ -506,6 +527,14 @@ struct State {
     particle_vb: wgpu::Buffer,
     particle_pipeline: wgpu::RenderPipeline,
     particle_scratch: Vec<particles::Vertex>,
+    _warp_textures: [wgpu::Texture; 2],
+    warp_views: [wgpu::TextureView; 2],
+    warp_active: usize,
+    warp_tex_bgs: [wgpu::BindGroup; 2],
+    warp_vb: wgpu::Buffer,
+    warp_pipeline: wgpu::RenderPipeline,
+    warp_display_vb: wgpu::Buffer,
+    warp_rng: u32,
     last_update: Instant,
     last_fps_tick: Instant,
     frame_count: u32,
@@ -1767,6 +1796,102 @@ impl State {
             cache: None,
         });
 
+        // Texture warp effect: ping-pong render-to-texture with CPU jitter grid
+        const WARP_SIZE: u32 = 256;
+        let warp_textures: [wgpu::Texture; 2] = std::array::from_fn(|_| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("warp tex"),
+                size: wgpu::Extent3d { width: WARP_SIZE, height: WARP_SIZE, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        });
+        let warp_init: Vec<u8> = (0..(WARP_SIZE * WARP_SIZE) as usize)
+            .flat_map(|i| {
+                let x = (i % WARP_SIZE as usize) as u32;
+                let y = (i / WARP_SIZE as usize) as u32;
+                [(x * 255 / (WARP_SIZE - 1)) as u8, (y * 255 / (WARP_SIZE - 1)) as u8, 178u8, 255u8]
+            })
+            .collect();
+        for tex in &warp_textures {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &warp_init,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(WARP_SIZE * 4), rows_per_image: Some(WARP_SIZE) },
+                wgpu::Extent3d { width: WARP_SIZE, height: WARP_SIZE, depth_or_array_layers: 1 },
+            );
+        }
+        let warp_views: [wgpu::TextureView; 2] = std::array::from_fn(|i| {
+            warp_textures[i].create_view(&wgpu::TextureViewDescriptor::default())
+        });
+        let warp_tex_bgs: [wgpu::BindGroup; 2] = std::array::from_fn(|i| make_tex_bg(&warp_views[i]));
+        let warp_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("warp vb"),
+            size: (WARP_VERT_COUNT * std::mem::size_of::<Vertex2d>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let warp_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("warp shader"),
+            source: wgpu::ShaderSource::Wgsl(WARP_SHADER.into()),
+        });
+        let warp_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("warp pl layout"),
+            bind_group_layouts: &[Some(&tex_bgl)],
+            immediate_size: 0,
+        });
+        let warp_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("warp pipeline"),
+            layout: Some(&warp_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &warp_shader,
+                entry_point: Some("vs_warp"),
+                compilation_options: Default::default(),
+                buffers: &[Vertex2d::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &warp_shader,
+                entry_point: Some("fs_warp"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Display quad: east wall panel (x=6.9, in front of wall at x=7)
+        let wn = [-1.0f32, 0.0, 0.0];
+        let wc = [1.0f32; 4];
+        let warp_display_verts = [
+            scene::Vertex { position: [6.9, 2.5, -2.5], normal: wn, color: wc, uv: [0.0, 0.0] },
+            scene::Vertex { position: [6.9, 0.5, -2.5], normal: wn, color: wc, uv: [0.0, 1.0] },
+            scene::Vertex { position: [6.9, 2.5, -5.5], normal: wn, color: wc, uv: [1.0, 0.0] },
+            scene::Vertex { position: [6.9, 0.5, -2.5], normal: wn, color: wc, uv: [0.0, 1.0] },
+            scene::Vertex { position: [6.9, 0.5, -5.5], normal: wn, color: wc, uv: [1.0, 1.0] },
+            scene::Vertex { position: [6.9, 2.5, -5.5], normal: wn, color: wc, uv: [1.0, 0.0] },
+        ];
+        let warp_display_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("warp display vb"),
+            contents: bytemuck::cast_slice(&warp_display_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         Self {
             window,
             surface,
@@ -1844,6 +1969,14 @@ impl State {
             particle_vb,
             particle_pipeline,
             particle_scratch: Vec::with_capacity(particles::MAX * 6),
+            _warp_textures: warp_textures,
+            warp_views,
+            warp_active: 0,
+            warp_tex_bgs,
+            warp_vb,
+            warp_pipeline,
+            warp_display_vb,
+            warp_rng: 0x1234_5678,
             last_update: Instant::now(),
             last_fps_tick: Instant::now(),
             frame_count: 0,
@@ -2003,6 +2136,34 @@ impl State {
                 label: Some("frame"),
             });
 
+        // Warp render-to-texture pass
+        {
+            let warp_grid = make_warp_grid(&mut self.warp_rng);
+            self.queue.write_buffer(&self.warp_vb, 0, bytemuck::cast_slice(&warp_grid));
+            let dst = 1 - self.warp_active;
+            let mut warp_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("warp pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.warp_views[dst],
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            warp_pass.set_pipeline(&self.warp_pipeline);
+            warp_pass.set_bind_group(0, &self.warp_tex_bgs[self.warp_active], &[]);
+            warp_pass.set_vertex_buffer(0, self.warp_vb.slice(..));
+            warp_pass.draw(0..WARP_VERT_COUNT as u32, 0..1);
+            self.warp_active = dst;
+        }
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene pass"),
@@ -2096,6 +2257,12 @@ impl State {
                 pass.set_vertex_buffer(0, self.particle_vb.slice(..));
                 pass.draw(0..count, 0..1);
             }
+
+            pass.set_pipeline(&self.perlin_pipeline);
+            pass.set_bind_group(0, &self.perlin_cam_bg, &[]);
+            pass.set_bind_group(1, &self.warp_tex_bgs[self.warp_active], &[]);
+            pass.set_vertex_buffer(0, self.warp_display_vb.slice(..));
+            pass.draw(0..6, 0..1);
 
             let w = self.config.width as f32;
             let h = self.config.height as f32;
@@ -2593,4 +2760,42 @@ fn update_camera(cam: &mut Camera, keys: &HashSet<KeyCode>, dt: f32) {
     if keys.contains(&KeyCode::ArrowRight) {
         cam.yaw -= ROT * dt;
     }
+}
+
+fn xwrand(rng: &mut u32, lo: i32, hi: i32) -> i32 {
+    *rng ^= *rng << 13;
+    *rng ^= *rng >> 17;
+    *rng ^= *rng << 5;
+    let range = (hi - lo + 1) as u32;
+    lo + (*rng % range) as i32
+}
+
+fn make_warp_grid(rng: &mut u32) -> Vec<Vertex2d> {
+    const G: usize = WARP_G;
+    let mut grid = vec![[0.0f32; 4]; G * G];
+    for y in 0..G {
+        for x in 0..G {
+            let px = (x as f32 / (G - 1) as f32) * 2.0 - 1.0;
+            let py = ((G - 1 - y) as f32 / (G - 1) as f32) * 2.0 - 1.0;
+            let tu = x as f32 / (G - 1) as f32
+                + xwrand(rng, -75, 11) as f32 / 50.0 / G as f32 * 2.0;
+            let tv = y as f32 / (G - 1) as f32
+                + xwrand(rng, -75, 11) as f32 / 50.0 / G as f32 * 2.0;
+            grid[y * G + x] = [px, py, tu, tv];
+        }
+    }
+    let mut verts = Vec::with_capacity(WARP_VERT_COUNT);
+    for y in 0..G - 1 {
+        for x in 0..G - 1 {
+            let [p00, p10, p01, p11] = [
+                grid[y * G + x],
+                grid[y * G + x + 1],
+                grid[(y + 1) * G + x],
+                grid[(y + 1) * G + x + 1],
+            ];
+            let v = |p: [f32; 4]| Vertex2d { pos: [p[0], p[1]], uv: [p[2], p[3]] };
+            verts.extend_from_slice(&[v(p00), v(p01), v(p10), v(p01), v(p11), v(p10)]);
+        }
+    }
+    verts
 }
