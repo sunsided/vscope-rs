@@ -11,7 +11,7 @@ wgpu = "29"
 winit = "0.30"
 bytemuck = { version = "1", features = ["derive"] }
 const_format = "0.2"
-pollster = "0.3"
+pollster = "0.4"
 env_logger = "0.11"
 log = "0.4"
 
