@@ -13,7 +13,7 @@ publish = false
 toon = []
 
 [dependencies]
-wgpu = "29"
+wgpu = "30"
 winit = "0.30"
 bytemuck = { version = "1", features = ["derive"] }
 const_format = "0.2"
@@ -22,4 +22,4 @@ env_logger = "0.11"
 log = "0.4"
 
 [dev-dependencies]
-glam = "0.32"
+glam = "0.33"
